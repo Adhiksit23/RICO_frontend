@@ -1,5 +1,10 @@
 import axiosInstance from "@/lib/axios";
-import type { ReportPreviewResponse, PartDossierResult, HourlyMismatchRecord } from "@/types";
+import type {
+  ReportPreviewResponse,
+  PartDossierResult,
+  HourlyMismatchRecord,
+  HourlyRecipeMismatchRecord,
+} from "@/types";
 
 export interface ReportQueryParams {
   client?: string;
@@ -38,6 +43,14 @@ export const ReportService = {
   getHourlyMismatches: (params?: ReportQueryParams): Promise<HourlyMismatchRecord[]> =>
     axiosInstance
       .get<HourlyMismatchRecord[]>("/api/reports/mismatched-parameters/hourly", { params })
+      .then((r) => r.data),
+
+  /**
+   * Fetch time-stamped hourly report of operator machine setpoint deviations vs AI suggested prescriptions
+   */
+  getHourlyRecipeMismatches: (params?: ReportQueryParams): Promise<HourlyRecipeMismatchRecord[]> =>
+    axiosInstance
+      .get<HourlyRecipeMismatchRecord[]>("/api/reports/mismatched-parameters/recipe-hourly", { params })
       .then((r) => r.data),
 
   /**

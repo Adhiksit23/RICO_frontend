@@ -9,6 +9,7 @@ import type {
   PredictionAccuracyReport,
   AccuracyPartAuditRow,
   HourlyMismatchRecord,
+  HourlyRecipeMismatchRecord,
   PartDossierResult,
 } from "@/types";
 
@@ -212,6 +213,89 @@ const SAMPLE_DEFECT_COMPARISON: PartDefectComparisonRecord[] = [
   },
 ];
 
+const SAMPLE_HOURLY_RECIPE: HourlyRecipeMismatchRecord[] = [
+  {
+    date: "2026-11-20",
+    hour_window: "14:00 - 15:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 42,
+    mismatched_shots: 38,
+    mismatch_rate_pct: 90.5,
+    deviated_parameters_count: 2,
+    deviated_parameters: [
+      "Metal Temp: Set 670.0°C vs Sug 700.0°C (-4.3%)",
+      "Clamp Force %: Set 75.0% vs Sug 85.0% (-11.8%)",
+    ],
+    status: "MISMATCH DETECTED",
+  },
+  {
+    date: "2026-11-20",
+    hour_window: "13:00 - 14:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 45,
+    mismatched_shots: 0,
+    mismatch_rate_pct: 0.0,
+    deviated_parameters_count: 0,
+    deviated_parameters: [],
+    status: "COMPLIANT",
+  },
+  {
+    date: "2026-11-20",
+    hour_window: "12:00 - 13:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 39,
+    mismatched_shots: 39,
+    mismatch_rate_pct: 100.0,
+    deviated_parameters_count: 1,
+    deviated_parameters: [
+      "Cooling Step: Set 11.5s vs Sug 13.8s (-16.7%)",
+    ],
+    status: "MISMATCH DETECTED",
+  },
+  {
+    date: "2026-11-20",
+    hour_window: "11:00 - 12:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 44,
+    mismatched_shots: 0,
+    mismatch_rate_pct: 0.0,
+    deviated_parameters_count: 0,
+    deviated_parameters: [],
+    status: "COMPLIANT",
+  },
+  {
+    date: "2026-11-20",
+    hour_window: "10:00 - 11:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 41,
+    mismatched_shots: 41,
+    mismatch_rate_pct: 100.0,
+    deviated_parameters_count: 2,
+    deviated_parameters: [
+      "Intensification Pressure: Set 80.0 MPa vs Sug 92.5 MPa (-13.5%)",
+      "Speed 2: Set 0.45 m/s vs Sug 0.60 m/s (-25.0%)",
+    ],
+    status: "MISMATCH DETECTED",
+  },
+  {
+    date: "2026-11-20",
+    hour_window: "09:00 - 10:00",
+    machine_id: "UBE 850T-2",
+    die_id: "S18",
+    total_shots: 40,
+    mismatched_shots: 0,
+    mismatch_rate_pct: 0.0,
+    deviated_parameters_count: 0,
+    deviated_parameters: [],
+    status: "COMPLIANT",
+  },
+];
+
 export default function DefectsReportsView({
   client,
   machine,
@@ -226,6 +310,7 @@ export default function DefectsReportsView({
   const [recordedFilter, setRecordedFilter] = useState<"ALL" | "OK" | "DEFECT">("ALL");
   const [predictedFilter, setPredictedFilter] = useState<"ALL" | "OK" | "DEFECT">("ALL");
   const [outcomeFilter, setOutcomeFilter] = useState<"ALL" | "GAIN" | "LOSS">("ALL");
+  const [hourlySubTab, setHourlySubTab] = useState<"recipe" | "process">("recipe");
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotification, setExportNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -262,6 +347,13 @@ export default function DefectsReportsView({
   const liveHourly: HourlyMismatchRecord[] = useMemo(
     () => reportData?.hourly_mismatches || [],
     [reportData?.hourly_mismatches]
+  );
+
+  const liveRecipeHourly: HourlyRecipeMismatchRecord[] = useMemo(
+    () => reportData?.hourly_recipe_mismatches?.length
+      ? reportData.hourly_recipe_mismatches
+      : SAMPLE_HOURLY_RECIPE,
+    [reportData?.hourly_recipe_mismatches]
   );
 
   // Live or computed Prediction Accuracy
@@ -421,6 +513,23 @@ export default function DefectsReportsView({
       );
     });
   }, [liveHourly, die, machine, searchTerm]);
+
+  const filteredRecipeHourly = useMemo(() => {
+    return liveRecipeHourly.filter((row) => {
+      if (die !== "All" && row.die_id !== die) return false;
+      if (machine !== "All" && row.machine_id !== machine) return false;
+      if (!searchTerm) return true;
+      const q = searchTerm.toLowerCase();
+      return (
+        row.date.toLowerCase().includes(q) ||
+        row.hour_window.toLowerCase().includes(q) ||
+        row.die_id.toLowerCase().includes(q) ||
+        row.machine_id.toLowerCase().includes(q) ||
+        row.status.toLowerCase().includes(q) ||
+        row.deviated_parameters.some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [liveRecipeHourly, die, machine, searchTerm]);
 
   const handleGlobalLookup = async () => {
     const q = searchTerm.trim();
@@ -1565,107 +1674,251 @@ export default function DefectsReportsView({
                 </span>
               </h3>
               <p className="text-[11px] text-gray-400 mt-0.5">
-                Hourly tracking of casting parameter deviations, shot counts, plant rejections, and AI defect predictions.
+                {hourlySubTab === "recipe"
+                  ? "Audit of machine console setpoint deviations vs. Neuriot AI calibrated recipe (did the operator follow the prescription?)."
+                  : "Audit of physical sensor readings drifting out-of-range (≥1 OOR), shot counts, and shop-floor rejections."}
               </p>
             </div>
-            <span className="text-[11px] font-mono font-semibold text-amber-400 bg-amber-950/40 px-2.5 py-1 rounded-md border border-amber-500/30 shrink-0">
-              Audit Interval: 1 Hour (IST)
-            </span>
+
+            {/* Sub-tab Switcher: Recipe Compliance vs Process Stability */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1 p-1 bg-[#0E131F] rounded-lg border border-[#252D3D]">
+                <button
+                  onClick={() => setHourlySubTab("recipe")}
+                  className={`flex items-center gap-2 px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                    hourlySubTab === "recipe"
+                      ? "bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-sm"
+                      : "text-gray-400 hover:text-gray-200 hover:bg-white/5 border border-transparent"
+                  }`}
+                >
+                  <span>Recipe Compliance (Suggested vs Set)</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-bold bg-[#151C2C] text-purple-400 border border-purple-500/30">
+                    {filteredRecipeHourly.length}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => setHourlySubTab("process")}
+                  className={`flex items-center gap-2 px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                    hourlySubTab === "process"
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
+                      : "text-gray-400 hover:text-gray-200 hover:bg-white/5 border border-transparent"
+                  }`}
+                >
+                  <span>Process Stability (Actual vs Range)</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-bold bg-[#151C2C] text-amber-400 border border-amber-500/30">
+                    {filteredHourly.length}
+                  </span>
+                </button>
+              </div>
+
+              <span className="text-[11px] font-mono font-semibold text-amber-400 bg-amber-950/40 px-2.5 py-1 rounded-md border border-amber-500/30 shrink-0">
+                Interval: 1 Hr (IST)
+              </span>
+            </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[560px]">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-[#0E131F] sticky top-0 z-20">
-                <tr className="border-b border-[#252D3D] text-[10px] text-gray-300 uppercase font-mono">
-                  <th className="px-3 py-2 font-bold bg-[#121A29]">Date</th>
-                  <th className="px-3 py-2 font-bold bg-[#121A29]">Hour Window (IST)</th>
-                  <th className="px-3 py-2 font-bold bg-[#121A29]">Machine</th>
-                  <th className="px-3 py-2 font-bold bg-[#121A29] border-r border-[#252D3D]">Die</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#152132]">Total Shots</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#251A22] text-amber-400">Mismatches (≥4 OOR)</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#251A22] text-amber-300">Mismatch Rate %</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#1E1928] text-rose-400 border-l border-[#252D3D]">Plant Defects</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#1E1928] text-purple-400">Predicted Defects</th>
-                  <th className="px-3 py-2 font-bold text-center bg-[#121A29] border-l border-[#252D3D]">Process Health</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
-                {filteredHourly.length === 0 ? (
-                  <tr>
-                    <td colSpan={10} className="py-12 text-center text-gray-500 font-sans">
-                      No hourly mismatch records found for this selection.
-                    </td>
+          {/* VIEW A: RECIPE COMPLIANCE (SUGGESTED VS SET) */}
+          {hourlySubTab === "recipe" && (
+            <div className="overflow-x-auto max-h-[560px]">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-[#0E131F] sticky top-0 z-20">
+                  <tr className="border-b border-[#252D3D] text-[10px] text-gray-300 uppercase font-mono">
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Date</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Hour Window (IST)</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Machine</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29] border-r border-[#252D3D]">Die</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#152132]">Total Shots</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-400">Deviated Shots</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-300">Deviation Rate %</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#121A29] border-l border-[#252D3D]">Compliance Status</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29] border-l border-[#252D3D]">Specific Deviations (Machine Set vs AI Suggested)</th>
                   </tr>
-                ) : (
-                  filteredHourly.map((row, idx) => {
-                    const isHighRisk = row.mismatch_rate_pct >= 15;
-                    const isModRisk = row.mismatch_rate_pct > 0 && row.mismatch_rate_pct < 15;
-                    return (
-                      <tr
-                        key={idx}
-                        className="hover:bg-amber-950/15 transition-colors odd:bg-[#151C2C] even:bg-[#121826]"
-                      >
-                        <td className="px-3 py-2 font-semibold text-gray-200 whitespace-nowrap">
-                          {row.date}
-                        </td>
-                        <td className="px-3 py-2 font-bold text-amber-300 whitespace-nowrap">
-                          {row.hour_window}
-                        </td>
-                        <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
-                          {row.machine_id}
-                        </td>
-                        <td className="px-3 py-2 font-bold text-cyan-400 border-r border-[#252D3D] whitespace-nowrap">
-                          {row.die_id}
-                        </td>
-                        <td className="px-3 py-2 text-center font-bold text-gray-200">
-                          {row.total_shots}
-                        </td>
-                        <td className="px-3 py-2 text-center font-bold text-amber-400 bg-amber-950/10">
-                          {row.mismatched_shots}
-                        </td>
-                        <td className="px-3 py-2 text-center font-bold bg-amber-950/10">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] ${isHighRisk
-                                ? "bg-red-950/80 text-red-400 border border-red-500/30"
-                                : isModRisk
+                </thead>
+                <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
+                  {filteredRecipeHourly.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-gray-500 font-sans">
+                        No recipe deviation records found for this selection.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRecipeHourly.map((row, idx) => {
+                      const hasDev = row.status === "MISMATCH DETECTED";
+                      return (
+                        <tr
+                          key={idx}
+                          className="hover:bg-purple-950/15 transition-colors odd:bg-[#151C2C] even:bg-[#121826]"
+                        >
+                          <td className="px-3 py-2 font-semibold text-gray-200 whitespace-nowrap">
+                            {row.date}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-purple-300 whitespace-nowrap">
+                            {row.hour_window}
+                          </td>
+                          <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
+                            {row.machine_id}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-cyan-400 border-r border-[#252D3D] whitespace-nowrap">
+                            {row.die_id}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold text-gray-200">
+                            {row.total_shots}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold text-purple-400 bg-purple-950/10">
+                            {row.mismatched_shots}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold bg-purple-950/10">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] ${
+                                hasDev
+                                  ? "bg-rose-950/80 text-rose-300 border border-rose-500/40"
+                                  : "bg-emerald-950/60 text-emerald-300 border border-emerald-500/30"
+                              }`}
+                            >
+                              {row.mismatch_rate_pct}%
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-center border-l border-[#252D3D] whitespace-nowrap">
+                            {hasDev ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950/70 text-rose-300 border border-rose-500/40">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                                MISMATCH DETECTED
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                COMPLIANT (MATCH)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 border-l border-[#252D3D]">
+                            {row.deviated_parameters && row.deviated_parameters.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5 py-0.5">
+                                {row.deviated_parameters.map((devStr, dIdx) => (
+                                  <span
+                                    key={dIdx}
+                                    className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#1F192C] text-purple-200 border border-purple-500/40 whitespace-nowrap"
+                                  >
+                                    {devStr}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-emerald-400 font-sans text-[11px] font-medium flex items-center gap-1">
+                                <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                </svg>
+                                All machine settings match AI prescription
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* VIEW B: PROCESS STABILITY (ACTUAL VS RANGE) */}
+          {hourlySubTab === "process" && (
+            <div className="overflow-x-auto max-h-[560px]">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-[#0E131F] sticky top-0 z-20">
+                  <tr className="border-b border-[#252D3D] text-[10px] text-gray-300 uppercase font-mono">
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Date</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Hour Window (IST)</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29]">Machine</th>
+                    <th className="px-3 py-2 font-bold bg-[#121A29] border-r border-[#252D3D]">Die</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#152132]">Total Shots</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#251A22] text-amber-400">Mismatches (≥4 OOR)</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#251A22] text-amber-300">Mismatch Rate %</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#1E1928] text-rose-400 border-l border-[#252D3D]">Plant Defects</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#1E1928] text-purple-400">Predicted Defects</th>
+                    <th className="px-3 py-2 font-bold text-center bg-[#121A29] border-l border-[#252D3D]">Process Health</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
+                  {filteredHourly.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-gray-500 font-sans">
+                        No hourly mismatch records found for this selection.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredHourly.map((row, idx) => {
+                      const isHighRisk = row.mismatch_rate_pct >= 15;
+                      const isModRisk = row.mismatch_rate_pct > 0 && row.mismatch_rate_pct < 15;
+                      return (
+                        <tr
+                          key={idx}
+                          className="hover:bg-amber-950/15 transition-colors odd:bg-[#151C2C] even:bg-[#121826]"
+                        >
+                          <td className="px-3 py-2 font-semibold text-gray-200 whitespace-nowrap">
+                            {row.date}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-amber-300 whitespace-nowrap">
+                            {row.hour_window}
+                          </td>
+                          <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
+                            {row.machine_id}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-cyan-400 border-r border-[#252D3D] whitespace-nowrap">
+                            {row.die_id}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold text-gray-200">
+                            {row.total_shots}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold text-amber-400 bg-amber-950/10">
+                            {row.mismatched_shots}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold bg-amber-950/10">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] ${
+                                isHighRisk
+                                  ? "bg-red-950/80 text-red-400 border border-red-500/30"
+                                  : isModRisk
                                   ? "bg-amber-950/80 text-amber-400 border border-amber-500/30"
                                   : "bg-emerald-950/60 text-emerald-400 border border-emerald-500/30"
                               }`}
-                          >
-                            {row.mismatch_rate_pct}%
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 text-center border-l border-[#252D3D] font-bold text-rose-400">
-                          {row.recorded_defects}
-                        </td>
-                        <td className="px-3 py-2 text-center font-bold text-purple-400">
-                          {row.predicted_defects}
-                        </td>
-                        <td className="px-3 py-2 text-center border-l border-[#252D3D] whitespace-nowrap">
-                          {isHighRisk ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-red-950/70 text-red-300 border border-red-500/40">
-                              <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
-                              CRITICAL DEVIATION
+                            >
+                              {row.mismatch_rate_pct}%
                             </span>
-                          ) : isModRisk ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950/70 text-amber-300 border border-amber-500/40">
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                              ELEVATED
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              NOMINAL
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                          </td>
+                          <td className="px-3 py-2 text-center border-l border-[#252D3D] font-bold text-rose-400">
+                            {row.recorded_defects}
+                          </td>
+                          <td className="px-3 py-2 text-center font-bold text-purple-400">
+                            {row.predicted_defects}
+                          </td>
+                          <td className="px-3 py-2 text-center border-l border-[#252D3D] whitespace-nowrap">
+                            {isHighRisk ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-red-950/70 text-red-300 border border-red-500/40">
+                                <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+                                CRITICAL DEVIATION
+                              </span>
+                            ) : isModRisk ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950/70 text-amber-300 border border-amber-500/40">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                                ELEVATED
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                NOMINAL
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

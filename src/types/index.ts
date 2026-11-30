@@ -382,6 +382,19 @@ export interface HourlyMismatchRecord {
   top_deviations?: string;
 }
 
+export interface HourlyRecipeMismatchRecord {
+  date: string;
+  hour_window: string;
+  machine_id: string;
+  die_id: string;
+  total_shots: number;
+  mismatched_shots: number;
+  mismatch_rate_pct: number;
+  deviated_parameters_count: number;
+  deviated_parameters: string[];
+  status: "COMPLIANT" | "MISMATCH DETECTED";
+}
+
 export interface PartDossierResult {
   found: boolean;
   message?: string;
@@ -415,6 +428,7 @@ export interface ReportPreviewResponse {
   part_defect_records: PartDefectComparisonRecord[];
   prediction_accuracy?: PredictionAccuracyReport;
   hourly_mismatches?: HourlyMismatchRecord[];
+  hourly_recipe_mismatches?: HourlyRecipeMismatchRecord[];
   summary: {
     total_prescriptions: number;
     total_parts: number;
