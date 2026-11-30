@@ -213,89 +213,6 @@ const SAMPLE_DEFECT_COMPARISON: PartDefectComparisonRecord[] = [
   },
 ];
 
-const SAMPLE_HOURLY_RECIPE: HourlyRecipeMismatchRecord[] = [
-  {
-    date: "2026-11-20",
-    hour_window: "14:00 - 15:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 42,
-    mismatched_shots: 38,
-    mismatch_rate_pct: 90.5,
-    deviated_parameters_count: 2,
-    deviated_parameters: [
-      "Metal Temp: Set 670.0°C vs Sug 700.0°C (-4.3%)",
-      "Clamp Force %: Set 75.0% vs Sug 85.0% (-11.8%)",
-    ],
-    status: "MISMATCH DETECTED",
-  },
-  {
-    date: "2026-11-20",
-    hour_window: "13:00 - 14:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 45,
-    mismatched_shots: 0,
-    mismatch_rate_pct: 0.0,
-    deviated_parameters_count: 0,
-    deviated_parameters: [],
-    status: "COMPLIANT",
-  },
-  {
-    date: "2026-11-20",
-    hour_window: "12:00 - 13:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 39,
-    mismatched_shots: 39,
-    mismatch_rate_pct: 100.0,
-    deviated_parameters_count: 1,
-    deviated_parameters: [
-      "Cooling Step: Set 11.5s vs Sug 13.8s (-16.7%)",
-    ],
-    status: "MISMATCH DETECTED",
-  },
-  {
-    date: "2026-11-20",
-    hour_window: "11:00 - 12:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 44,
-    mismatched_shots: 0,
-    mismatch_rate_pct: 0.0,
-    deviated_parameters_count: 0,
-    deviated_parameters: [],
-    status: "COMPLIANT",
-  },
-  {
-    date: "2026-11-20",
-    hour_window: "10:00 - 11:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 41,
-    mismatched_shots: 41,
-    mismatch_rate_pct: 100.0,
-    deviated_parameters_count: 2,
-    deviated_parameters: [
-      "Intensification Pressure: Set 80.0 MPa vs Sug 92.5 MPa (-13.5%)",
-      "Speed 2: Set 0.45 m/s vs Sug 0.60 m/s (-25.0%)",
-    ],
-    status: "MISMATCH DETECTED",
-  },
-  {
-    date: "2026-11-20",
-    hour_window: "09:00 - 10:00",
-    machine_id: "UBE 850T-2",
-    die_id: "S18",
-    total_shots: 40,
-    mismatched_shots: 0,
-    mismatch_rate_pct: 0.0,
-    deviated_parameters_count: 0,
-    deviated_parameters: [],
-    status: "COMPLIANT",
-  },
-];
-
 export default function DefectsReportsView({
   client,
   machine,
@@ -350,9 +267,7 @@ export default function DefectsReportsView({
   );
 
   const liveRecipeHourly: HourlyRecipeMismatchRecord[] = useMemo(
-    () => reportData?.hourly_recipe_mismatches?.length
-      ? reportData.hourly_recipe_mismatches
-      : SAMPLE_HOURLY_RECIPE,
+    () => reportData?.hourly_recipe_mismatches || [],
     [reportData?.hourly_recipe_mismatches]
   );
 
