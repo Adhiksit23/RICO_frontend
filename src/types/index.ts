@@ -391,6 +391,8 @@ export interface HourlyRecipeMismatchRecord {
   mismatched_shots: number;
   mismatch_rate_pct: number;
   deviated_parameters_count: number;
+  lower_mismatches?: string[];
+  upper_mismatches?: string[];
   deviated_parameters: string[];
   status: "COMPLIANT" | "MISMATCH DETECTED";
 }
