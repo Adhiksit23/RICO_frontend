@@ -4,6 +4,7 @@ import type {
   PartDossierResult,
   HourlyMismatchRecord,
   HourlyRecipeMismatchRecord,
+  ReportMonthOption,
 } from "@/types";
 
 export interface ReportQueryParams {
@@ -18,6 +19,14 @@ export interface ReportQueryParams {
 
 export const ReportService = {
   /**
+   * Fetch distinct YYYY-MM production months available for month-by-month reports
+   */
+  getAvailableMonths: (): Promise<{ months: ReportMonthOption[] }> =>
+    axiosInstance
+      .get<{ months: ReportMonthOption[] }>("/api/reports/months")
+      .then((r) => r.data),
+
+  /**
    * Fetch tabular report preview data for the 4 sheets:
    * 1. Prescription history
    * 2. Predicted vs Actual (Defects)
@@ -26,7 +35,7 @@ export const ReportService = {
    */
   getPreview: (params?: ReportQueryParams): Promise<ReportPreviewResponse> =>
     axiosInstance
-      .get<ReportPreviewResponse>("/api/reports/preview", { params })
+      .get<ReportPreviewResponse>("/api/reports/preview", { params, timeout: 60000 })
       .then((r) => r.data),
 
   /**
@@ -57,23 +66,42 @@ export const ReportService = {
    * Download the multi-sheet Excel report (.xlsx)
    */
   downloadExcel: async (params?: ReportQueryParams, filename?: string): Promise<void> => {
-    const response = await axiosInstance.get("/api/reports/export", {
-      params,
-      responseType: "blob",
-    });
+    try {
+      const response = await axiosInstance.get("/api/reports/export", {
+        params,
+        responseType: "blob",
+        timeout: 120000,
+      });
 
-    const blob = new Blob([response.data], {
-      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    });
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = downloadUrl;
-    link.download =
-      filename || `RICO_Quality_Report_${params?.die || "All"}_${new Date().toISOString().slice(0, 10)}.xlsx`;
-    document.body.appendChild(link);
-    link.click();
-    window.URL.revokeObjectURL(downloadUrl);
-    document.body.removeChild(link);
+      const blob = new Blob([response.data], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download =
+        filename || `RICO_Quality_Report_${params?.die || "All"}_${params?.period || new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      window.URL.revokeObjectURL(downloadUrl);
+      document.body.removeChild(link);
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: Blob } };
+      if (axiosErr?.response?.data instanceof Blob) {
+        try {
+          const text = await axiosErr.response.data.text();
+          const parsed = JSON.parse(text) as { detail?: string };
+          if (parsed?.detail) {
+            throw new Error(parsed.detail);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message !== "Unexpected end of JSON input") {
+            throw parseErr;
+          }
+        }
+      }
+      throw err;
+    }
   },
 };
 

@@ -361,6 +361,7 @@ export interface PredictionAccuracyReport {
   ok_accuracy_pct?: number;
   ng_accuracy_pct?: number;
   total_parts_evaluated?: number;
+  unscanned_count?: number;
   true_ok_count?: number;
   true_ng_count?: number;
   actual_ok_count?: number;
@@ -425,6 +426,11 @@ export interface PartDossierResult {
   parameters?: Record<string, number | null>;
 }
 
+export interface ReportMonthOption {
+  value: string;
+  label: string;
+}
+
 export interface ReportPreviewResponse {
   prescribed_parameters: PrescribedParameterRecord[];
   part_defect_records: PartDefectComparisonRecord[];
@@ -437,5 +443,10 @@ export interface ReportPreviewResponse {
     period: string;
     die: string;
     machine: string;
+    matching_parts?: number;
+    preview_truncated?: boolean;
+    too_large?: boolean;
+    size_warning?: string | null;
+    available_months?: ReportMonthOption[];
   };
 }

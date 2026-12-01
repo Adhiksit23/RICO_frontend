@@ -11,6 +11,7 @@ import type {
   HourlyMismatchRecord,
   HourlyRecipeMismatchRecord,
   PartDossierResult,
+  ReportMonthOption,
 } from "@/types";
 
 interface DefectsReportsViewProps {
@@ -230,6 +231,7 @@ export default function DefectsReportsView({
   const [hourlySubTab, setHourlySubTab] = useState<"recipe" | "process">("recipe");
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotification, setExportNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [reportMonth, setReportMonth] = useState<string>(""); // "" = auto-scope to valid <=1 month period
 
   // Global Part Search Modal State
   const [isLookingUp, setIsLookingUp] = useState(false);
@@ -237,29 +239,106 @@ export default function DefectsReportsView({
   const [dossierPart, setDossierPart] = useState<PartDossierResult | null>(null);
   const [isDossierOpen, setIsDossierOpen] = useState(false);
 
+  // Available months for month-by-month selector
+  const { data: monthsRes } = useQuery({
+    queryKey: ["reports", "months"],
+    queryFn: () => ReportService.getAvailableMonths(),
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+
+  const fallbackMonths = useMemo<ReportMonthOption[]>(() => {
+    const out: ReportMonthOption[] = [];
+    const now = new Date();
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const lbl = d.toLocaleString("en-US", { month: "long", year: "numeric" });
+      out.push({ value: val, label: lbl });
+    }
+    return out;
+  }, []);
+
+  // Compute effective 1-month scoped period (blocks "all" and "ytd" in Reports)
+  const isGlobalPeriodOversized = period === "all" || period === "ytd";
+
+  const customRangeValidationError = useMemo(() => {
+    if (reportMonth || period !== "custom") return null;
+    if (!startDate || !endDate) {
+      return "Please select both From and To dates (maximum 31 days) to load Custom Range reports.";
+    }
+    const d1 = new Date(startDate);
+    const d2 = new Date(endDate);
+    if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) {
+      return "Invalid custom date selection.";
+    }
+    if (d2 < d1) {
+      return "Custom Range 'To' date cannot be earlier than 'From' date.";
+    }
+    const diffDays = Math.floor((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    if (diffDays > 31) {
+      return `Selected Custom Range spans ${diffDays} days. Reports are limited to 1 month (max 31 days) so data loads reliably.`;
+    }
+    return null;
+  }, [reportMonth, period, startDate, endDate]);
+
+  const effectivePeriod = useMemo(() => {
+    if (reportMonth) return reportMonth;
+    if (isGlobalPeriodOversized) {
+      return monthsRes?.months?.[0]?.value || "last_month";
+    }
+    return period || "last_month";
+  }, [reportMonth, isGlobalPeriodOversized, monthsRes?.months, period]);
+
+  const effectiveStartDate = !reportMonth && period === "custom" ? startDate : undefined;
+  const effectiveEndDate = !reportMonth && period === "custom" ? endDate : undefined;
+
   // Live Query from backend API
-  const { data: reportData, isLoading, isFetching } = useQuery({
-    queryKey: ["reports", "preview", { client, machine, die, period, startDate, endDate }],
+  const { data: reportData, isLoading, isFetching, isError } = useQuery({
+    queryKey: [
+      "reports",
+      "preview",
+      { client, machine, die, effectivePeriod, effectiveStartDate, effectiveEndDate },
+    ],
     queryFn: () =>
       ReportService.getPreview({
         client,
         machine,
         die,
-        period,
-        start_date: period === "custom" ? startDate : undefined,
-        end_date: period === "custom" ? endDate : undefined,
+        period: effectivePeriod,
+        start_date: effectiveStartDate,
+        end_date: effectiveEndDate,
       }),
+    enabled: !customRangeValidationError,
     staleTime: 60 * 1000,
     refetchOnWindowFocus: false,
   });
 
-  const livePrescribed = reportData?.prescribed_parameters?.length
-    ? (reportData.prescribed_parameters as unknown as PrescribedParameterRecord[])
-    : SAMPLE_PRESCRIBED;
+  const availableMonths: ReportMonthOption[] = useMemo(() => {
+    if (reportData?.summary?.available_months?.length) return reportData.summary.available_months;
+    if (monthsRes?.months?.length) return monthsRes.months;
+    return fallbackMonths;
+  }, [reportData?.summary?.available_months, monthsRes?.months, fallbackMonths]);
 
-  const liveDefectComparison = reportData?.part_defect_records?.length
-    ? (reportData.part_defect_records as unknown as PartDefectComparisonRecord[])
-    : SAMPLE_DEFECT_COMPARISON;
+  const livePrescribed = useMemo(
+    () =>
+      reportData
+        ? (reportData.prescribed_parameters as unknown as PrescribedParameterRecord[])
+        : isError
+          ? SAMPLE_PRESCRIBED
+          : [],
+    [reportData, isError]
+  );
+
+  const liveDefectComparison = useMemo(
+    () =>
+      reportData
+        ? (reportData.part_defect_records as unknown as PartDefectComparisonRecord[])
+        : isError
+          ? SAMPLE_DEFECT_COMPARISON
+          : [],
+    [reportData, isError]
+  );
 
   const liveHourly: HourlyMismatchRecord[] = useMemo(
     () => reportData?.hourly_mismatches || [],
@@ -342,15 +421,25 @@ export default function DefectsReportsView({
       };
     });
 
-    const totalParts = liveDefectComparison.length;
+    let totalParts = 0;
+    let unscannedCount = 0;
     let actualOk = 0;
     let actualNg = 0;
     let trueOk = 0;
     let trueNg = 0;
 
     liveDefectComparison.forEach((r) => {
+      const predVerdict = String(r.predicted.ok || "").trim().toUpperCase();
+      const scanned =
+        predVerdict !== "NOT SCANNED" &&
+        ((r.params_compared ?? 0) > 0 || Boolean(r.monitor_verdict) || predVerdict === "OK" || predVerdict === "DEFECT");
+      if (!scanned || predVerdict === "NOT SCANNED") {
+        unscannedCount += 1;
+        return;
+      }
+      totalParts += 1;
       const recOk = r.recorded.ok === "OK";
-      const predOk = r.predicted.ok === "OK";
+      const predOk = predVerdict === "OK";
       if (recOk) {
         actualOk += 1;
         if (predOk) trueOk += 1;
@@ -372,6 +461,7 @@ export default function DefectsReportsView({
       ok_accuracy_pct: okAcc,
       ng_accuracy_pct: ngAcc,
       total_parts_evaluated: totalParts,
+      unscanned_count: unscannedCount,
       true_ok_count: trueOk,
       true_ng_count: trueNg,
       actual_ok_count: actualOk,
@@ -486,6 +576,18 @@ export default function DefectsReportsView({
 
   // Export handler
   const handleExport = async () => {
+    if (customRangeValidationError || reportData?.summary?.too_large) {
+      setExportNotification({
+        type: "error",
+        message:
+          customRangeValidationError ||
+          reportData?.summary?.size_warning ||
+          "Selection is too large to export. Please narrow to 1 month or filter by Die/Machine.",
+      });
+      setTimeout(() => setExportNotification(null), 6000);
+      return;
+    }
+
     try {
       setIsExporting(true);
       setExportNotification(null);
@@ -494,23 +596,27 @@ export default function DefectsReportsView({
         client,
         machine,
         die,
-        period,
-        start_date: period === "custom" ? startDate : undefined,
-        end_date: period === "custom" ? endDate : undefined,
+        period: effectivePeriod,
+        start_date: effectiveStartDate,
+        end_date: effectiveEndDate,
       });
 
       setExportNotification({
         type: "success",
-        message: `Excel report for ${die} exported successfully!`,
+        message: `Excel report for ${die} (${effectivePeriod}) exported successfully!`,
       });
       setTimeout(() => setExportNotification(null), 4000);
     } catch (err: unknown) {
       console.error("Export error:", err);
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to download Excel report. Please verify connection and try again.";
       setExportNotification({
         type: "error",
-        message: "Failed to download Excel report. Please verify connection and try again.",
+        message: errMsg,
       });
-      setTimeout(() => setExportNotification(null), 5000);
+      setTimeout(() => setExportNotification(null), 6000);
     } finally {
       setIsExporting(false);
     }
@@ -544,6 +650,89 @@ export default function DefectsReportsView({
           >
             ✕
           </button>
+        </div>
+      )}
+
+      {/* Month-by-Month Scope Bar (1-Month Max Enforcement) */}
+      <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+            Report Month (1-Month Limit):
+          </span>
+          <select
+            value={reportMonth || (isGlobalPeriodOversized ? effectivePeriod : "")}
+            onChange={(e) => setReportMonth(e.target.value)}
+            className="bg-[#0E131F] border border-[#252D3D] text-gray-200 text-xs font-mono rounded-lg px-2.5 py-1 focus:border-cyan-500 focus:outline-none cursor-pointer"
+          >
+            {!isGlobalPeriodOversized && (
+              <option value="">Follow Dashboard ({period})</option>
+            )}
+            <option value="last_month">Last 30 Days</option>
+            <option value="last_7_days">Last 7 Days</option>
+            <option value="today">Today</option>
+            {availableMonths.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label} ({m.value})
+              </option>
+            ))}
+          </select>
+
+          {reportMonth && !isGlobalPeriodOversized && (
+            <button
+              onClick={() => setReportMonth("")}
+              className="text-[11px] text-gray-400 hover:text-cyan-300 underline cursor-pointer"
+            >
+              Reset to Dashboard Period
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {isGlobalPeriodOversized && !reportMonth && (
+            <span className="text-[11px] font-medium text-amber-300 bg-amber-950/50 border border-amber-500/40 px-2.5 py-0.5 rounded-md">
+              All Time / YTD disabled on Reports — showing 1-month window ({effectivePeriod})
+            </span>
+          )}
+          {reportData?.summary && !reportData.summary.too_large && (
+            <span className="text-[11px] font-mono text-gray-400">
+              Matched: <strong className="text-gray-200">{(reportData.summary.matching_parts ?? reportData.summary.total_parts).toLocaleString()}</strong> parts
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Size Limit / Validation / Truncation Warning Banner */}
+      {(customRangeValidationError || reportData?.summary?.size_warning) && (
+        <div
+          className={`border text-xs px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 ${
+            customRangeValidationError || reportData?.summary?.too_large
+              ? "bg-red-950/60 border-red-500/50 text-red-200"
+              : "bg-amber-950/50 border-amber-500/40 text-amber-200"
+          }`}
+        >
+          <svg
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              customRangeValidationError || reportData?.summary?.too_large
+                ? "text-red-400"
+                : "text-amber-400"
+            }`}
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+            />
+          </svg>
+          <div>
+            <span className="font-bold uppercase tracking-wider mr-1.5">
+              {customRangeValidationError || reportData?.summary?.too_large ? "Data Size Guardrail:" : "Preview Notice:"}
+            </span>
+            <span>{customRangeValidationError || reportData?.summary?.size_warning}</span>
+          </div>
         </div>
       )}
 
@@ -681,7 +870,7 @@ export default function DefectsReportsView({
           {/* Export Action Button */}
           <button
             onClick={handleExport}
-            disabled={isExporting}
+            disabled={isExporting || Boolean(customRangeValidationError) || Boolean(reportData?.summary?.too_large)}
             className="flex items-center gap-2 px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold rounded-lg shadow-md shadow-emerald-900/30 border border-emerald-400/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed uppercase tracking-wider shrink-0 whitespace-nowrap"
             title="Download multi-sheet Excel (.xlsx)"
           >
@@ -1042,65 +1231,97 @@ export default function DefectsReportsView({
                       <td className="px-2.5 py-2 text-cyan-300 border-r border-[#252D3D] whitespace-nowrap">{row.prescription_id}</td>
 
                       {/* Parameter Health (OOR) */}
-                      <td className="px-2 py-2 text-center">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.monitor_verdict === "FAIL"
-                              ? "bg-red-950/80 text-red-400 border border-red-500/30"
-                              : row.monitor_verdict === "PASS"
-                                ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
-                                : "bg-gray-900/60 text-gray-500 border border-gray-700/30"
-                            }`}
-                        >
-                          {row.monitor_verdict || "—"}
-                        </span>
-                      </td>
-                      <td className="px-2 py-2 text-center font-mono">
-                        <span className={row.params_out_of_range >= 4 ? "text-orange-400 font-bold" : "text-gray-400"}>
-                          {row.params_out_of_range ?? "—"}{row.params_compared ? `/${row.params_compared}` : ""}
-                        </span>
-                      </td>
-                      <td className="px-2 py-2 text-center border-r border-[#252D3D] whitespace-nowrap">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${(row.params_out_of_range ?? 0) >= 4
-                              ? "bg-orange-950/80 text-orange-400 border border-orange-500/30"
-                              : "bg-emerald-950/60 text-emerald-400 border border-emerald-700/30"
-                            }`}
-                        >
-                          {(row.params_out_of_range ?? 0) >= 4
-                            ? `≥4 OOR (${row.params_out_of_range} out of range)`
-                            : `<4 OOR (${row.params_out_of_range} out of range)`}
-                        </span>
-                      </td>
+                      {(() => {
+                        const isScanned =
+                          row.predicted.ok !== "NOT SCANNED" &&
+                          ((row.params_compared ?? 0) > 0 || Boolean(row.monitor_verdict));
 
-                      {/* Predicted */}
-                      <td className="px-2 py-2 text-center">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.predicted.ok === "OK"
-                              ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
-                              : "bg-red-950/80 text-red-400 border border-red-500/30"
-                            }`}
-                        >
-                          {row.predicted.ok}
-                        </span>
-                      </td>
-                      <td className={`px-2 py-2 text-center ${row.predicted.blow_hole !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.blow_hole}
-                      </td>
-                      <td className={`px-2 py-2 text-center ${row.predicted.non_filling !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.non_filling}
-                      </td>
-                      <td className={`px-2 py-2 text-center ${row.predicted.porosity !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.porosity}
-                      </td>
-                      <td className={`px-2 py-2 text-center ${row.predicted.shrinkage !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.shrinkage}
-                      </td>
-                      <td className={`px-2 py-2 text-center ${row.predicted.chip_off !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.chip_off}
-                      </td>
-                      <td className={`px-2 py-2 text-center border-r border-[#252D3D] ${row.predicted.crack !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
-                        {row.predicted.crack}
-                      </td>
+                        return (
+                          <>
+                            <td className="px-2 py-2 text-center">
+                              {!isScanned ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800/80 text-slate-400 border border-slate-600/40 whitespace-nowrap">
+                                  NOT SCANNED
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.monitor_verdict === "FAIL"
+                                      ? "bg-red-950/80 text-red-400 border border-red-500/30"
+                                      : row.monitor_verdict === "PASS"
+                                        ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
+                                        : "bg-gray-900/60 text-gray-500 border border-gray-700/30"
+                                    }`}
+                                >
+                                  {row.monitor_verdict || "—"}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2 py-2 text-center font-mono">
+                              {!isScanned ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <span className={row.params_out_of_range >= 4 ? "text-orange-400 font-bold" : "text-gray-400"}>
+                                  {row.params_out_of_range ?? "—"}{row.params_compared ? `/${row.params_compared}` : ""}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2 py-2 text-center border-r border-[#252D3D] whitespace-nowrap">
+                              {!isScanned ? (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800/70 text-amber-300/80 border border-amber-500/30">
+                                  NOT SCANNED (No Telemetry)
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${(row.params_out_of_range ?? 0) >= 4
+                                      ? "bg-orange-950/80 text-orange-400 border border-orange-500/30"
+                                      : "bg-emerald-950/60 text-emerald-400 border border-emerald-700/30"
+                                    }`}
+                                >
+                                  {(row.params_out_of_range ?? 0) >= 4
+                                    ? `≥4 OOR (${row.params_out_of_range} out of range)`
+                                    : `<4 OOR (${row.params_out_of_range} out of range)`}
+                                </span>
+                              )}
+                            </td>
+
+                            {/* Predicted */}
+                            <td className="px-2 py-2 text-center whitespace-nowrap">
+                              {!isScanned ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800/80 text-slate-400 border border-slate-600/40">
+                                  NOT SCANNED
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.predicted.ok === "OK"
+                                      ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
+                                      : "bg-red-950/80 text-red-400 border border-red-500/30"
+                                    }`}
+                                >
+                                  {row.predicted.ok}
+                                </span>
+                              )}
+                            </td>
+                            <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.blow_hole !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.blow_hole}
+                            </td>
+                            <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.non_filling !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.non_filling}
+                            </td>
+                            <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.porosity !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.porosity}
+                            </td>
+                            <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.shrinkage !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.shrinkage}
+                            </td>
+                            <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.chip_off !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.chip_off}
+                            </td>
+                            <td className={`px-2 py-2 text-center border-r border-[#252D3D] ${!isScanned ? "text-slate-600" : row.predicted.crack !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
+                              {row.predicted.crack}
+                            </td>
+                          </>
+                        );
+                      })()}
 
                       {/* Recorded */}
                       <td className="px-2 py-2 text-center">
@@ -1157,13 +1378,18 @@ export default function DefectsReportsView({
                 </svg>
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-sm font-bold text-white tracking-wide">
                     PREDICTION ACCURACY EVALUATION
                   </h3>
                   <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                     3-Day Post Production
                   </span>
+                  {(liveAccuracy.unscanned_count ?? 0) > 0 && (
+                    <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      Unscanned Skipped: {liveAccuracy.unscanned_count}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-gray-400 mt-0.5">
                   Sample base: All predicted defects across the 6 target categories. Evaluated against confirmed shop floor inspection results.
