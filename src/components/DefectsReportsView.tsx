@@ -320,6 +320,34 @@ export default function DefectsReportsView({
     return fallbackMonths;
   }, [reportData?.summary?.available_months, monthsRes?.months, fallbackMonths]);
 
+  const effectivePeriodLabel = useMemo(() => {
+    if (effectivePeriod === "today") return "Today";
+    if (effectivePeriod === "last_7_days") return "Last 7 Days";
+    if (effectivePeriod === "last_month") return "Last 30 Days";
+    if (effectivePeriod === "custom") {
+      if (effectiveStartDate && effectiveEndDate) {
+        return `${effectiveStartDate} to ${effectiveEndDate}`;
+      }
+      return "Custom Range (≤31 Days)";
+    }
+    const found = availableMonths.find((m) => m.value === effectivePeriod);
+    if (found) return found.label;
+    return effectivePeriod;
+  }, [effectivePeriod, effectiveStartDate, effectiveEndDate, availableMonths]);
+
+  const activeMonthIndex = useMemo(
+    () => availableMonths.findIndex((m) => m.value === effectivePeriod),
+    [availableMonths, effectivePeriod]
+  );
+
+  const formatShortMonth = (m: ReportMonthOption) => {
+    const parts = m.label.split(" ");
+    if (parts.length === 2) {
+      return `${parts[0].slice(0, 3)} ${parts[1]}`;
+    }
+    return m.label;
+  };
+
   const livePrescribed = useMemo(
     () =>
       reportData
@@ -603,7 +631,7 @@ export default function DefectsReportsView({
 
       setExportNotification({
         type: "success",
-        message: `Excel report for ${die} (${effectivePeriod}) exported successfully!`,
+        message: `Excel report for ${die} (${effectivePeriodLabel}) exported successfully!`,
       });
       setTimeout(() => setExportNotification(null), 4000);
     } catch (err: unknown) {
@@ -653,51 +681,151 @@ export default function DefectsReportsView({
         </div>
       )}
 
-      {/* Month-by-Month Scope Bar (1-Month Max Enforcement) */}
-      <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
-            Report Month (1-Month Limit):
-          </span>
-          <select
-            value={reportMonth || (isGlobalPeriodOversized ? effectivePeriod : "")}
-            onChange={(e) => setReportMonth(e.target.value)}
-            className="bg-[#0E131F] border border-[#252D3D] text-gray-200 text-xs font-mono rounded-lg px-2.5 py-1 focus:border-cyan-500 focus:outline-none cursor-pointer"
-          >
-            {!isGlobalPeriodOversized && (
-              <option value="">Follow Dashboard ({period})</option>
-            )}
-            <option value="last_month">Last 30 Days</option>
-            <option value="last_7_days">Last 7 Days</option>
-            <option value="today">Today</option>
-            {availableMonths.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label} ({m.value})
-              </option>
-            ))}
-          </select>
+      {/* Month-by-Month Scope Bar (Readable 1-Month Selector) */}
+      <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl p-3 space-y-2.5 text-xs">
+        {/* Top Row: Active Period Summary + Matched Parts + Mode Notice */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-1.5 text-cyan-400 font-bold uppercase tracking-wider text-[11px]">
+              <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
+                />
+              </svg>
+              <span>Report Period (Month-by-Month)</span>
+            </div>
 
-          {reportMonth && !isGlobalPeriodOversized && (
-            <button
-              onClick={() => setReportMonth("")}
-              className="text-[11px] text-gray-400 hover:text-cyan-300 underline cursor-pointer"
-            >
-              Reset to Dashboard Period
-            </button>
-          )}
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/15 text-cyan-200 border border-cyan-400/40">
+              Showing: {effectivePeriodLabel}
+            </span>
+
+            {reportData?.summary && !reportData.summary.too_large && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#0E131F] text-gray-300 border border-[#252D3D]">
+                {(reportData.summary.matching_parts ?? reportData.summary.total_parts).toLocaleString()} parts
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {isGlobalPeriodOversized && !reportMonth && (
+              <span className="text-[11px] font-medium text-amber-300 bg-amber-950/40 border border-amber-500/35 px-2.5 py-0.5 rounded-md">
+                Scoped to 1 month for fast loading (All Time / YTD disabled)
+              </span>
+            )}
+            {reportMonth && !isGlobalPeriodOversized && (
+              <button
+                onClick={() => setReportMonth("")}
+                className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 bg-cyan-950/40 border border-cyan-500/30 px-2.5 py-0.5 rounded-md cursor-pointer transition-colors"
+              >
+                Sync with Dashboard Filter
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {isGlobalPeriodOversized && !reportMonth && (
-            <span className="text-[11px] font-medium text-amber-300 bg-amber-950/50 border border-amber-500/40 px-2.5 py-0.5 rounded-md">
-              All Time / YTD disabled on Reports — showing 1-month window ({effectivePeriod})
+        {/* Bottom Row: Quick Windows + Clickable Month Pills + Older Months Dropdown */}
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#252D3D]/70">
+          {/* Quick Rolling Presets */}
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mr-1">
+              Quick:
             </span>
-          )}
-          {reportData?.summary && !reportData.summary.too_large && (
-            <span className="text-[11px] font-mono text-gray-400">
-              Matched: <strong className="text-gray-200">{(reportData.summary.matching_parts ?? reportData.summary.total_parts).toLocaleString()}</strong> parts
+            {(
+              [
+                { value: "today", label: "Today" },
+                { value: "last_7_days", label: "Last 7 Days" },
+                { value: "last_month", label: "Last 30 Days" },
+              ] as const
+            ).map((q) => {
+              const isActive = effectivePeriod === q.value;
+              return (
+                <button
+                  key={q.value}
+                  onClick={() => setReportMonth(q.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 shadow-sm"
+                      : "bg-[#0E131F] text-gray-400 hover:text-gray-200 border border-[#252D3D] hover:border-gray-600"
+                  }`}
+                >
+                  {q.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-4 w-px bg-[#252D3D] hidden sm:block" />
+
+          {/* Month-by-Month Pills */}
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mr-1">
+              Month:
             </span>
-          )}
+
+            {/* Previous Month Stepper (older) */}
+            <button
+              onClick={() => {
+                const nextIdx = activeMonthIndex === -1 ? 0 : Math.min(availableMonths.length - 1, activeMonthIndex + 1);
+                if (availableMonths[nextIdx]) setReportMonth(availableMonths[nextIdx].value);
+              }}
+              disabled={availableMonths.length === 0 || activeMonthIndex === availableMonths.length - 1}
+              title="Previous Month"
+              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-[#0E131F] text-gray-300 hover:text-white border border-[#252D3D] hover:border-gray-600 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              ‹
+            </button>
+
+            {availableMonths.slice(0, 6).map((m) => {
+              const isActive = effectivePeriod === m.value;
+              return (
+                <button
+                  key={m.value}
+                  onClick={() => setReportMonth(m.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/60 shadow-sm"
+                      : "bg-[#0E131F] text-gray-300 hover:text-white border border-[#252D3D] hover:border-gray-600"
+                  }`}
+                >
+                  {formatShortMonth(m)}
+                </button>
+              );
+            })}
+
+            {/* Next Month Stepper (newer) */}
+            <button
+              onClick={() => {
+                const prevIdx = activeMonthIndex <= 0 ? 0 : activeMonthIndex - 1;
+                if (availableMonths[prevIdx]) setReportMonth(availableMonths[prevIdx].value);
+              }}
+              disabled={availableMonths.length === 0 || activeMonthIndex === 0}
+              title="Next Month"
+              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-[#0E131F] text-gray-300 hover:text-white border border-[#252D3D] hover:border-gray-600 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              ›
+            </button>
+
+            {/* Full Month Dropdown if >6 months or jumping directly */}
+            {availableMonths.length > 6 && (
+              <select
+                value={activeMonthIndex >= 6 ? effectivePeriod : ""}
+                onChange={(e) => {
+                  if (e.target.value) setReportMonth(e.target.value);
+                }}
+                className="ml-1 bg-[#0E131F] border border-[#252D3D] text-gray-300 text-[11px] font-medium rounded-lg px-2 py-1 focus:border-cyan-500 focus:outline-none cursor-pointer"
+              >
+                <option value="">Older Months...</option>
+                {availableMonths.slice(6).map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </div>
 
