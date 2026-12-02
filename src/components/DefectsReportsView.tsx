@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ReportService } from "@/services/report.service";
 import type {
@@ -232,6 +232,19 @@ export default function DefectsReportsView({
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotification, setExportNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [reportMonth, setReportMonth] = useState<string>(""); // "" = auto-scope to valid <=1 month period
+
+  // Whenever the user actively changes the top dashboard Period or Custom Range dates,
+  // clear any manual month pill override so the new selection takes effect immediately.
+  const prevTopPeriodRef = useRef({ period, startDate, endDate });
+  useEffect(() => {
+    const prev = prevTopPeriodRef.current;
+    if (prev.period !== period || prev.startDate !== startDate || prev.endDate !== endDate) {
+      prevTopPeriodRef.current = { period, startDate, endDate };
+      if (reportMonth) {
+        setReportMonth("");
+      }
+    }
+  }, [period, startDate, endDate, reportMonth]);
 
   // Global Part Search Modal State
   const [isLookingUp, setIsLookingUp] = useState(false);
