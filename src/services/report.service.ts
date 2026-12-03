@@ -15,6 +15,14 @@ export interface ReportQueryParams {
   start_date?: string;
   end_date?: string;
   limit?: number;
+  search?: string;
+  recorded_status?: string;
+  predicted_status?: string;
+  defect_category?: string;
+  page?: number;
+  page_size?: number;
+  include_full_history?: boolean;
+  format?: "xlsx" | "csv";
 }
 
 export const ReportService = {
@@ -63,24 +71,27 @@ export const ReportService = {
       .then((r) => r.data),
 
   /**
-   * Download the multi-sheet Excel report (.xlsx)
+   * Download the multi-sheet Excel report (.xlsx) or complete part-wise CSV (.csv)
    */
   downloadExcel: async (params?: ReportQueryParams, filename?: string): Promise<void> => {
+    const isCsv = params?.format === "csv";
     try {
       const response = await axiosInstance.get("/api/reports/export", {
         params,
         responseType: "blob",
-        timeout: 120000,
+        timeout: 300000,
       });
 
-      const blob = new Blob([response.data], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      });
+      const mimeType = isCsv
+        ? "text/csv;charset=utf-8;"
+        : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      const ext = isCsv ? "csv" : "xlsx";
+      const blob = new Blob([response.data], { type: mimeType });
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = downloadUrl;
       link.download =
-        filename || `RICO_Quality_Report_${params?.die || "All"}_${params?.period || new Date().toISOString().slice(0, 10)}.xlsx`;
+        filename || `RICO_Quality_Report_${params?.die || "All"}_${params?.period || new Date().toISOString().slice(0, 10)}.${ext}`;
       document.body.appendChild(link);
       link.click();
       window.URL.revokeObjectURL(downloadUrl);

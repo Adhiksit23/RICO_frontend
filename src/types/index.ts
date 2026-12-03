@@ -289,7 +289,12 @@ export interface PrescribedParameterRecord {
   die_id: string;
   prescription_id: string;
   date_provided: string;
-  parameters: Record<string, { min: number | string; mean: number | string; max: number | string }>;
+  effective_from?: string;
+  effective_to?: string;
+  is_active?: boolean;
+  parts_linked_count?: number;
+  units?: Record<string, string>;
+  parameters: Record<string, { min: number | string; mean: number | string; max: number | string; unit?: string }>;
 }
 
 export interface PartDefectComparisonRecord {
@@ -302,6 +307,7 @@ export interface PartDefectComparisonRecord {
   part_serial: string;
   customer_qr: string;
   status?: string;               // Traceability status from rico.part.status
+  inspection_state?: string;
   prescription_id: string;
   predicted: {
     ok: number | string;
@@ -327,6 +333,8 @@ export interface PartDefectComparisonRecord {
   params_out_of_range: number;   // how many parameters are outside calibrated range
   params_compared: number;       // how many parameters were compared
   params_total: number;          // total parameters in the shot
+  max_calibrated_prob_pct?: number;
+  max_implied_raw_prob_pct?: number;
   parameters?: Record<string, number | null | string>;
 }
 
@@ -335,6 +343,9 @@ export interface DefectAccuracyItem {
   predicted_count: number;
   gains: number;
   losses: number;
+  actual_count?: number;
+  missed_count?: number;
+  recall_pct?: number;
   accuracy_pct: number;
 }
 
@@ -342,6 +353,7 @@ export interface AccuracyPartAuditRow {
   part_serial: string;
   customer_qr: string;
   status?: string;               // Traceability status from rico.part.status
+  inspection_state?: string;
   prescription_id: string;
   machine_id: string;
   die_id: string;
@@ -350,7 +362,7 @@ export interface AccuracyPartAuditRow {
   defect_type: string;
   predicted_label: string;
   recorded_label: string;
-  outcome: "GAIN" | "LOSS";
+  outcome: "GAIN" | "LOSS" | "MISSED";
 }
 
 export interface PredictionAccuracyReport {
@@ -360,14 +372,31 @@ export interface PredictionAccuracyReport {
   overall_accuracy_pct: number;
   ok_accuracy_pct?: number;
   ng_accuracy_pct?: number;
+  balanced_accuracy_pct?: number;
+  part_precision_pct?: number;
+  f1_score_pct?: number;
   total_parts_evaluated?: number;
   unscanned_count?: number;
+  pending_inspection_count?: number;
   true_ok_count?: number;
+  false_ng_count?: number;
+  false_ok_count?: number;
   true_ng_count?: number;
   actual_ok_count?: number;
   actual_ng_count?: number;
+  actual_ng_in_scope_count?: number;
+  actual_ng_other_only_count?: number;
+  true_ng_in_scope_count?: number;
+  ng_in_scope_recall_pct?: number;
+  max_calibrated_prob_pct?: number;
+  max_implied_raw_prob_pct?: number;
+  calibration_k_used?: number | null;
+  threshold_pct?: number;
+  oor_gate?: number;
+  accuracy_interpretation_note?: string;
   breakdown: DefectAccuracyItem[];
   audit_rows: AccuracyPartAuditRow[];
+  missed_defects?: AccuracyPartAuditRow[];
 }
 
 export interface HourlyMismatchRecord {
@@ -389,13 +418,17 @@ export interface HourlyRecipeMismatchRecord {
   machine_id: string;
   die_id: string;
   total_shots: number;
+  setpoint_covered_shots?: number;
+  missing_setpoint_shots?: number;
   mismatched_shots: number;
   mismatch_rate_pct: number;
   deviated_parameters_count: number;
+  unavailable_parameters_count?: number;
   lower_mismatches?: string[];
   upper_mismatches?: string[];
   deviated_parameters: string[];
-  status: "COMPLIANT" | "MISMATCH DETECTED";
+  unavailable_parameters?: string[];
+  status: "COMPLIANT" | "MISMATCH DETECTED" | "NO SETPOINTS";
 }
 
 export interface PartDossierResult {
@@ -410,6 +443,7 @@ export interface PartDossierResult {
     manufactured_time: string;
     prescription_id: string;
     status: string;
+    inspection_state?: string;
     shot_number?: number;
   };
   prediction?: {
@@ -417,18 +451,39 @@ export interface PartDossierResult {
     monitor_verdict: string;
     params_out_of_range: number;
     params_compared: number;
+    max_calibrated_prob_pct?: number;
+    max_implied_raw_prob_pct?: number;
     defects: Record<string, string>;
   };
   plant_inspection?: {
-    verdict: "OK" | "DEFECT";
+    verdict: string;
+    inspection_state?: string;
     defects: string[];
   };
   parameters?: Record<string, number | null>;
+  parameter_units?: Record<string, string>;
 }
 
 export interface ReportMonthOption {
   value: string;
   label: string;
+}
+
+export interface ReportFilterCounts {
+  total_parts: number;
+  recorded_ok: number;
+  recorded_defect: number;
+  recorded_defect_in_progress: number;
+  recorded_in_progress: number;
+  pending_inspection: number;
+  overdue_inspection: number;
+  recorded_unknown: number;
+  status_mismatch: number;
+  predicted_ok: number;
+  predicted_defect: number;
+  not_scanned: number;
+  scanned_parts: number;
+  coverage_pct: number;
 }
 
 export interface ReportPreviewResponse {
@@ -444,9 +499,15 @@ export interface ReportPreviewResponse {
     die: string;
     machine: string;
     matching_parts?: number;
+    filtered_total?: number;
+    page?: number;
+    page_size?: number;
+    total_pages?: number;
     preview_truncated?: boolean;
     too_large?: boolean;
     size_warning?: string | null;
     available_months?: ReportMonthOption[];
+    filter_counts?: ReportFilterCounts;
+    parameter_units?: Record<string, string>;
   };
 }

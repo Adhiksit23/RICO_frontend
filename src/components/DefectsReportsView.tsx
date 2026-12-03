@@ -50,6 +50,32 @@ const PARAMETERS = [
   "Total Cycle Time",
 ];
 
+const PARAMETER_UNITS: Record<string, string> = {
+  "Acc Position 1": "mm",
+  "Biscuit Thickness": "mm",
+  "Clamp Force %": "%",
+  "Clamp Tonnage": "T",
+  "Cooling Step": "sec",
+  "Deacc Position": "mm",
+  "Die Close Core In Time": "sec",
+  "Die Open Core Out Time": "sec",
+  "Ejecter Step Time": "sec",
+  "Extractor Step Time": "sec",
+  "Intensification Pressure": "MPa",
+  "Intensification Time": "msec",
+  "Metal Pressure": "MPa",
+  "Metal Temp": "°C",
+  "Poring Step Time": "sec",
+  "Shot Acc Pressure": "MPa",
+  "Shot Fwd Step Time": "sec",
+  "Speed 1": "m/sec",
+  "Speed 2": "m/sec",
+  "Speed 3": "m/sec",
+  "Speed 4": "m/sec",
+  "Spray Time": "sec",
+  "Total Cycle Time": "sec",
+};
+
 // Fallback sample data for UI review — calibrated to real reference schema
 const SAMPLE_PRESCRIBED: PrescribedParameterRecord[] = [
   {
@@ -225,13 +251,43 @@ export default function DefectsReportsView({
   // Selected Sheet Tab: 4 Reports matching requested structure
   const [activeSheet, setActiveSheet] = useState<"prescribed" | "comparison" | "accuracy" | "hourly">("prescribed");
   const [searchTerm, setSearchTerm] = useState("");
-  const [recordedFilter, setRecordedFilter] = useState<"ALL" | "OK" | "DEFECT">("ALL");
-  const [predictedFilter, setPredictedFilter] = useState<"ALL" | "OK" | "DEFECT">("ALL");
-  const [outcomeFilter, setOutcomeFilter] = useState<"ALL" | "GAIN" | "LOSS">("ALL");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [recordedFilter, setRecordedFilter] = useState<
+    "ALL" | "OK" | "DEFECT" | "IN_PROGRESS" | "PENDING" | "OVERDUE" | "PRELIMINARY_DEFECT" | "UNKNOWN"
+  >("ALL");
+  const [predictedFilter, setPredictedFilter] = useState<"ALL" | "OK" | "DEFECT" | "NOT_SCANNED">("ALL");
+  const [defectCategory, setDefectCategory] = useState<string>("ALL");
+  const [page, setPage] = useState<number>(1);
+  const pageSize = 500;
+  const [includeFullHistory, setIncludeFullHistory] = useState<boolean>(false);
+  const [outcomeFilter, setOutcomeFilter] = useState<"ALL" | "GAIN" | "LOSS" | "MISSED">("ALL");
   const [hourlySubTab, setHourlySubTab] = useState<"recipe" | "process">("recipe");
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [exportNotification, setExportNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [reportMonth, setReportMonth] = useState<string>(""); // "" = auto-scope to valid <=1 month period
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [client, machine, die, period, startDate, endDate, reportMonth, debouncedSearch, recordedFilter, predictedFilter, defectCategory]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
 
   // Whenever the user actively changes the top dashboard Period or Custom Range dates,
   // clear any manual month pill override so the new selection takes effect immediately.
@@ -251,6 +307,26 @@ export default function DefectsReportsView({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [dossierPart, setDossierPart] = useState<PartDossierResult | null>(null);
   const [isDossierOpen, setIsDossierOpen] = useState(false);
+
+  // Support deep-link ?part=<id_part> to open Part Dossier directly
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const partParam = params.get("part")?.trim();
+    if (!partParam) return;
+    setSearchTerm(partParam);
+    setActiveSheet("comparison");
+    setIsLookingUp(true);
+    ReportService.lookupPart(partParam)
+      .then((res) => {
+        setDossierPart(res);
+        setIsDossierOpen(true);
+      })
+      .catch(() => {
+        setLookupError(`Part '${partParam}' not found in database.`);
+      })
+      .finally(() => setIsLookingUp(false));
+  }, []);
 
   // Available months for month-by-month selector
   const { data: monthsRes } = useQuery({
@@ -272,13 +348,13 @@ export default function DefectsReportsView({
     return out;
   }, []);
 
-  // Compute effective 1-month scoped period (blocks "all" and "ytd" in Reports)
+  // Compute effective 1-month scoped period (blocks "all" and "ytd" in UI preview)
   const isGlobalPeriodOversized = period === "all" || period === "ytd";
 
   const customRangeValidationError = useMemo(() => {
     if (reportMonth || period !== "custom") return null;
     if (!startDate || !endDate) {
-      return "Please select both From and To dates (maximum 31 days) to load Custom Range reports.";
+      return "Please select both From and To dates to load Custom Range reports.";
     }
     const d1 = new Date(startDate);
     const d2 = new Date(endDate);
@@ -290,7 +366,7 @@ export default function DefectsReportsView({
     }
     const diffDays = Math.floor((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1;
     if (diffDays > 31) {
-      return `Selected Custom Range spans ${diffDays} days. Reports are limited to 1 month (max 31 days) so data loads reliably.`;
+      return `Selected Custom Range spans ${diffDays} days. UI preview is limited to 31 days; use Complete History Export for multi-month downloads.`;
     }
     return null;
   }, [reportMonth, period, startDate, endDate]);
@@ -306,12 +382,26 @@ export default function DefectsReportsView({
   const effectiveStartDate = !reportMonth && period === "custom" ? startDate : undefined;
   const effectiveEndDate = !reportMonth && period === "custom" ? endDate : undefined;
 
-  // Live Query from backend API
+  // Live Query from backend API (full-period search, filter & pagination)
   const { data: reportData, isLoading, isFetching, isError } = useQuery({
     queryKey: [
       "reports",
       "preview",
-      { client, machine, die, effectivePeriod, effectiveStartDate, effectiveEndDate },
+      {
+        client,
+        machine,
+        die,
+        effectivePeriod,
+        effectiveStartDate,
+        effectiveEndDate,
+        debouncedSearch,
+        recordedFilter,
+        predictedFilter,
+        defectCategory,
+        page,
+        pageSize,
+        includeFullHistory,
+      },
     ],
     queryFn: () =>
       ReportService.getPreview({
@@ -321,6 +411,13 @@ export default function DefectsReportsView({
         period: effectivePeriod,
         start_date: effectiveStartDate,
         end_date: effectiveEndDate,
+        search: activeSheet === "comparison" && debouncedSearch ? debouncedSearch : undefined,
+        recorded_status: recordedFilter,
+        predicted_status: predictedFilter,
+        defect_category: defectCategory,
+        page,
+        page_size: pageSize,
+        include_full_history: includeFullHistory,
       }),
     enabled: !customRangeValidationError,
     staleTime: 60 * 1000,
@@ -391,13 +488,20 @@ export default function DefectsReportsView({
     [reportData?.hourly_recipe_mismatches]
   );
 
+  const parameterUnits = useMemo(
+    () => ({ ...PARAMETER_UNITS, ...(reportData?.summary?.parameter_units || {}) }),
+    [reportData?.summary?.parameter_units]
+  );
+
+  const filterCounts = reportData?.summary?.filter_counts;
+
   // Live or computed Prediction Accuracy
   const liveAccuracy: PredictionAccuracyReport = useMemo(() => {
     if (reportData?.prediction_accuracy) {
       return reportData.prediction_accuracy;
     }
 
-    // Dynamic fallback evaluation matching domain definition
+    // Dynamic fallback evaluation matching backend domain definition
     const defectDefs = [
       { key: "blow_hole", label: "Blow Hole" },
       { key: "crack", label: "Crack" },
@@ -407,29 +511,85 @@ export default function DefectsReportsView({
       { key: "chip_off", label: "Chip-off" },
     ] as const;
 
-    const counts: Record<string, { predicted: number; gains: number; losses: number }> = {};
+    const counts: Record<string, { predicted: number; gains: number; losses: number; actual: number; missed: number }> = {};
     defectDefs.forEach((d) => {
-      counts[d.label] = { predicted: 0, gains: 0, losses: 0 };
+      counts[d.label] = { predicted: 0, gains: 0, losses: 0, actual: 0, missed: 0 };
     });
 
     const audit_rows: AccuracyPartAuditRow[] = [];
+    const missed_defects: AccuracyPartAuditRow[] = [];
+
+    let totalParts = 0;
+    let unscannedCount = 0;
+    let actualOk = 0;
+    let actualNg = 0;
+    let trueOk = 0;
+    let trueNg = 0;
+    let falseNg = 0;
+    let falseOk = 0;
 
     liveDefectComparison.forEach((r) => {
+      const predVerdict = String(r.predicted.ok || "").trim().toUpperCase();
+      const scanned =
+        predVerdict !== "NOT SCANNED" &&
+        ((r.params_compared ?? 0) > 0 || Boolean(r.monitor_verdict) || predVerdict === "OK" || predVerdict === "DEFECT");
+      if (!scanned || predVerdict === "NOT SCANNED") {
+        unscannedCount += 1;
+        return;
+      }
+
+      const recVerdict = String(r.recorded.ok || "").trim().toUpperCase();
+      if (recVerdict !== "OK" && recVerdict !== "NG" && recVerdict !== "DEFECT") {
+        return;
+      }
+
+      totalParts += 1;
+      const recOk = recVerdict === "OK";
+      const predOk = predVerdict === "OK";
+      if (recOk) {
+        actualOk += 1;
+        if (predOk) trueOk += 1;
+        else falseNg += 1;
+      } else {
+        actualNg += 1;
+        if (!predOk) trueNg += 1;
+        else falseOk += 1;
+      }
+
       defectDefs.forEach(({ key, label }) => {
         const pVal = String(r.predicted[key] || "0").trim();
         const rVal = String(r.recorded[key] || "0").trim();
-
-        if (pVal.startsWith("1")) {
+        if (rVal.startsWith("1")) {
+          counts[label].actual += 1;
+          if (predOk || !pVal.startsWith("1")) {
+            counts[label].missed += 1;
+          }
+          if (predOk) {
+            missed_defects.push({
+              part_serial: r.part_serial,
+              customer_qr: r.customer_qr,
+              status: r.status,
+              prescription_id: r.prescription_id,
+              machine_id: r.machine_id,
+              die_id: r.die_id,
+              manufactured_date: r.manufactured_date,
+              manufactured_time: r.manufactured_time,
+              defect_type: label,
+              predicted_label: "OK",
+              recorded_label: `${label} (1)`,
+              outcome: "MISSED",
+            });
+          }
+        }
+        if (!predOk && pVal.startsWith("1")) {
           counts[label].predicted += 1;
           const isGain = rVal.startsWith("1");
-          if (isGain) {
-            counts[label].gains += 1;
-          } else {
-            counts[label].losses += 1;
-          }
+          if (isGain) counts[label].gains += 1;
+          else counts[label].losses += 1;
           audit_rows.push({
             part_serial: r.part_serial,
             customer_qr: r.customer_qr,
+            status: r.status,
             prescription_id: r.prescription_id,
             machine_id: r.machine_id,
             die_id: r.die_id,
@@ -458,41 +618,17 @@ export default function DefectsReportsView({
         predicted_count: c.predicted,
         gains: c.gains,
         losses: c.losses,
+        actual_count: c.actual,
+        missed_count: c.missed,
+        recall_pct: c.actual > 0 ? Number((((c.actual - c.missed) / c.actual) * 100).toFixed(1)) : 0,
         accuracy_pct: c.predicted > 0 ? Number(((c.gains / c.predicted) * 100).toFixed(1)) : 0,
       };
     });
 
-    let totalParts = 0;
-    let unscannedCount = 0;
-    let actualOk = 0;
-    let actualNg = 0;
-    let trueOk = 0;
-    let trueNg = 0;
-
-    liveDefectComparison.forEach((r) => {
-      const predVerdict = String(r.predicted.ok || "").trim().toUpperCase();
-      const scanned =
-        predVerdict !== "NOT SCANNED" &&
-        ((r.params_compared ?? 0) > 0 || Boolean(r.monitor_verdict) || predVerdict === "OK" || predVerdict === "DEFECT");
-      if (!scanned || predVerdict === "NOT SCANNED") {
-        unscannedCount += 1;
-        return;
-      }
-      totalParts += 1;
-      const recOk = r.recorded.ok === "OK";
-      const predOk = predVerdict === "OK";
-      if (recOk) {
-        actualOk += 1;
-        if (predOk) trueOk += 1;
-      } else {
-        actualNg += 1;
-        if (!predOk) trueNg += 1;
-      }
-    });
-
     const okAcc = actualOk > 0 ? Number(((trueOk / actualOk) * 100).toFixed(1)) : 100.0;
     const ngAcc = actualNg > 0 ? Number(((trueNg / actualNg) * 100).toFixed(1)) : 0.0;
-    const overallAcc = totalParts > 0 ? Number((((trueOk + trueNg) / totalParts) * 100).toFixed(1)) : (totalPred > 0 ? Number(((totalGains / totalPred) * 100).toFixed(1)) : 0);
+    const overallAcc = totalParts > 0 ? Number((((trueOk + trueNg) / totalParts) * 100).toFixed(1)) : 0;
+    const balAcc = actualNg > 0 ? Number(((okAcc + ngAcc) / 2).toFixed(1)) : okAcc;
 
     return {
       sample_size: totalPred,
@@ -501,14 +637,20 @@ export default function DefectsReportsView({
       overall_accuracy_pct: overallAcc,
       ok_accuracy_pct: okAcc,
       ng_accuracy_pct: ngAcc,
+      balanced_accuracy_pct: balAcc,
+      part_precision_pct: trueNg + falseNg > 0 ? Number(((trueNg / (trueNg + falseNg)) * 100).toFixed(1)) : 0,
+      f1_score_pct: 0,
       total_parts_evaluated: totalParts,
       unscanned_count: unscannedCount,
       true_ok_count: trueOk,
+      false_ng_count: falseNg,
+      false_ok_count: falseOk,
       true_ng_count: trueNg,
       actual_ok_count: actualOk,
       actual_ng_count: actualNg,
       breakdown,
       audit_rows,
+      missed_defects,
     };
   }, [reportData?.prediction_accuracy, liveDefectComparison]);
 
@@ -528,22 +670,22 @@ export default function DefectsReportsView({
   }, [livePrescribed, die, machine, searchTerm]);
 
   const filteredDefectComparison = useMemo(() => {
+    // Backend already filters across the complete period; local filter provides instant feedback while typing before debounce settles
     return liveDefectComparison.filter((row) => {
       if (die !== "All" && row.die_id !== die) return false;
       if (machine !== "All" && row.machine_id !== machine) return false;
-      if (recordedFilter !== "ALL" && row.recorded.ok !== recordedFilter) return false;
-      if (predictedFilter !== "ALL" && row.predicted.ok !== predictedFilter) return false;
       if (!searchTerm) return true;
       const q = searchTerm.toLowerCase();
       return (
         row.part_serial.toLowerCase().includes(q) ||
         row.customer_qr.toLowerCase().includes(q) ||
         (row.status && row.status.toLowerCase().includes(q)) ||
+        (row.inspection_state && row.inspection_state.toLowerCase().includes(q)) ||
         row.prescription_id.toLowerCase().includes(q) ||
         row.die_id.toLowerCase().includes(q)
       );
     });
-  }, [liveDefectComparison, die, machine, recordedFilter, predictedFilter, searchTerm]);
+  }, [liveDefectComparison, die, machine, searchTerm]);
 
   const filteredHourly = useMemo(() => {
     return liveHourly.filter((row) => {
@@ -574,7 +716,8 @@ export default function DefectsReportsView({
         row.status.toLowerCase().includes(q) ||
         row.deviated_parameters?.some((p) => p.toLowerCase().includes(q)) ||
         row.lower_mismatches?.some((p) => p.toLowerCase().includes(q)) ||
-        row.upper_mismatches?.some((p) => p.toLowerCase().includes(q))
+        row.upper_mismatches?.some((p) => p.toLowerCase().includes(q)) ||
+        row.unavailable_parameters?.some((p) => p.toLowerCase().includes(q))
       );
     });
   }, [liveRecipeHourly, die, machine, searchTerm]);
@@ -597,8 +740,18 @@ export default function DefectsReportsView({
     }
   };
 
+  const combinedAuditRows = useMemo(() => {
+    if (outcomeFilter === "MISSED") {
+      return liveAccuracy.missed_defects || [];
+    }
+    if (outcomeFilter === "ALL") {
+      return [...liveAccuracy.audit_rows, ...(liveAccuracy.missed_defects || [])];
+    }
+    return liveAccuracy.audit_rows;
+  }, [outcomeFilter, liveAccuracy.audit_rows, liveAccuracy.missed_defects]);
+
   const filteredAuditRows = useMemo(() => {
-    return liveAccuracy.audit_rows.filter((row) => {
+    return combinedAuditRows.filter((row) => {
       if (die !== "All" && row.die_id !== die) return false;
       if (machine !== "All" && row.machine_id !== machine) return false;
       if (outcomeFilter !== "ALL" && row.outcome !== outcomeFilter) return false;
@@ -613,21 +766,16 @@ export default function DefectsReportsView({
         row.outcome.toLowerCase().includes(q)
       );
     });
-  }, [liveAccuracy.audit_rows, die, machine, outcomeFilter, searchTerm]);
+  }, [combinedAuditRows, die, machine, outcomeFilter, searchTerm]);
 
-  // Export handler
-  const handleExport = async () => {
-    if (customRangeValidationError || reportData?.summary?.too_large) {
-      setExportNotification({
-        type: "error",
-        message:
-          customRangeValidationError ||
-          reportData?.summary?.size_warning ||
-          "Selection is too large to export. Please narrow to 1 month or filter by Die/Machine.",
-      });
-      setTimeout(() => setExportNotification(null), 6000);
-      return;
-    }
+  // Export handler (supports current period XLSX, complete-history XLSX, and unlimited streaming CSV)
+  const handleExport = async (mode: "period_xlsx" | "complete_xlsx" | "complete_csv" = "period_xlsx") => {
+    setIsExportMenuOpen(false);
+    const useCompletePeriod = mode !== "period_xlsx";
+    const exportPeriod = useCompletePeriod ? (period || "all") : effectivePeriod;
+    const exportStart = useCompletePeriod && period === "custom" ? startDate : effectiveStartDate;
+    const exportEnd = useCompletePeriod && period === "custom" ? endDate : effectiveEndDate;
+    const format: "xlsx" | "csv" = mode === "complete_csv" ? "csv" : "xlsx";
 
     try {
       setIsExporting(true);
@@ -637,14 +785,26 @@ export default function DefectsReportsView({
         client,
         machine,
         die,
-        period: effectivePeriod,
-        start_date: effectiveStartDate,
-        end_date: effectiveEndDate,
+        period: exportPeriod,
+        start_date: exportStart,
+        end_date: exportEnd,
+        format,
+        include_full_history: true,
+        recorded_status: recordedFilter,
+        predicted_status: predictedFilter,
+        defect_category: defectCategory,
+        search: debouncedSearch || undefined,
       });
 
+      const modeLabel =
+        mode === "complete_csv"
+          ? "Complete Part-Wise CSV"
+          : mode === "complete_xlsx"
+            ? "Complete History Excel"
+            : `Excel (${effectivePeriodLabel})`;
       setExportNotification({
         type: "success",
-        message: `Excel report for ${die} (${effectivePeriodLabel}) exported successfully!`,
+        message: `${modeLabel} for ${die} exported successfully!`,
       });
       setTimeout(() => setExportNotification(null), 4000);
     } catch (err: unknown) {
@@ -652,7 +812,7 @@ export default function DefectsReportsView({
       const errMsg =
         err instanceof Error && err.message
           ? err.message
-          : "Failed to download Excel report. Please verify connection and try again.";
+          : "Failed to download report. Please verify connection and try again.";
       setExportNotification({
         type: "error",
         message: errMsg,
@@ -904,7 +1064,7 @@ export default function DefectsReportsView({
             >
               <span>Predicted vs Actual</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-bold bg-[#151C2C] text-purple-400 border border-purple-500/30">
-                {filteredDefectComparison.length}
+                {(reportData?.summary?.filtered_total ?? filteredDefectComparison.length).toLocaleString()}
               </span>
             </button>
 
@@ -934,6 +1094,16 @@ export default function DefectsReportsView({
               </span>
             </button>
           </div>
+
+          {filterCounts && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-mono text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 shrink-0"
+              title={`ML Scanned Coverage: ${filterCounts.scanned_parts.toLocaleString()} / ${filterCounts.total_parts.toLocaleString()} parts`}
+            >
+              <span>Coverage:</span>
+              <span className="font-bold">{filterCounts.coverage_pct}%</span>
+            </span>
+          )}
 
           {(isLoading || isFetching) && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-mono text-cyan-300 bg-cyan-950/60 border border-cyan-500/40 animate-pulse shrink-0">
@@ -1008,37 +1178,79 @@ export default function DefectsReportsView({
             </button>
           </div>
 
-          {/* Export Action Button */}
-          <button
-            onClick={handleExport}
-            disabled={isExporting || Boolean(customRangeValidationError) || Boolean(reportData?.summary?.too_large)}
-            className="flex items-center gap-2 px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold rounded-lg shadow-md shadow-emerald-900/30 border border-emerald-400/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed uppercase tracking-wider shrink-0 whitespace-nowrap"
-            title="Download multi-sheet Excel (.xlsx)"
-          >
-            {isExporting ? (
-              <>
-                <div className="w-3.5 h-3.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-                <span className="text-[11px]">Generating...</span>
-              </>
-            ) : (
-              <>
-                <svg
-                  className="w-3.5 h-3.5 text-emerald-100"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
+          {/* Export Split Dropdown Button */}
+          <div className="relative inline-flex shrink-0" ref={exportMenuRef}>
+            <button
+              onClick={() => handleExport("period_xlsx")}
+              disabled={isExporting || Boolean(customRangeValidationError) || Boolean(reportData?.summary?.too_large)}
+              className="flex items-center gap-2 px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold rounded-l-lg shadow-md shadow-emerald-900/30 border border-emerald-400/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed uppercase tracking-wider whitespace-nowrap"
+              title="Download multi-sheet Excel (.xlsx) for selected period"
+            >
+              {isExporting ? (
+                <>
+                  <div className="w-3.5 h-3.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                  <span className="text-[11px]">Generating...</span>
+                </>
+              ) : (
+                <>
+                  <svg
+                    className="w-3.5 h-3.5 text-emerald-100"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+                    />
+                  </svg>
+                  <span className="text-[11px]">Export Excel</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsExportMenuOpen((prev) => !prev)}
+              disabled={isExporting}
+              className="px-2 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-r-lg border-y border-r border-emerald-400/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center"
+              title="More download formats & full-history exports"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+
+            {isExportMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 bg-[#0E131F] border border-[#2A3447] rounded-xl shadow-2xl z-50 overflow-hidden py-1">
+                <button
+                  onClick={() => handleExport("period_xlsx")}
+                  disabled={Boolean(customRangeValidationError) || Boolean(reportData?.summary?.too_large)}
+                  className="w-full text-left px-3.5 py-2 text-xs text-gray-200 hover:bg-emerald-500/15 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex flex-col gap-0.5"
                 >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                  />
-                </svg>
-                <span className="text-[11px]">Export / Download Excel</span>
-              </>
+                  <span className="font-bold">Period Excel (.xlsx)</span>
+                  <span className="text-[10px] text-gray-400">Multi-sheet workbook ({effectivePeriodLabel})</span>
+                </button>
+                <button
+                  onClick={() => handleExport("complete_xlsx")}
+                  disabled={period === "custom" && (!startDate || !endDate || startDate > endDate)}
+                  className="w-full text-left px-3.5 py-2 text-xs text-gray-200 hover:bg-cyan-500/15 hover:text-cyan-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex flex-col gap-0.5 border-t border-[#1E2638]"
+                >
+                  <span className="font-bold">Complete History Excel (.xlsx)</span>
+                  <span className="text-[10px] text-gray-400">Bypasses 31-day cap; includes full prescription history</span>
+                </button>
+                <button
+                  onClick={() => handleExport("complete_csv")}
+                  disabled={period === "custom" && (!startDate || !endDate || startDate > endDate)}
+                  className="w-full text-left px-3.5 py-2 text-xs text-gray-200 hover:bg-purple-500/15 hover:text-purple-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex flex-col gap-0.5 border-t border-[#1E2638]"
+                >
+                  <span className="font-bold">Complete Raw Data (.csv)</span>
+                  <span className="text-[10px] text-gray-400">Streaming CSV export for large / multi-month datasets</span>
+                </button>
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </div>
 
@@ -1058,21 +1270,35 @@ export default function DefectsReportsView({
       {/* ─── SHEET 1 VIEW: PRESCRIPTION HISTORY ───────────────────────── */}
       {activeSheet === "prescribed" && (
         <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#252D3D] flex items-center justify-between bg-[#151C2C]/90">
+          <div className="px-4 py-3 border-b border-[#252D3D] flex flex-wrap items-center justify-between gap-2 bg-[#151C2C]/90">
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-gray-200 uppercase tracking-wider flex items-center gap-2">
                 <span>Prescription History</span>
                 <span className="text-[10px] text-gray-400 font-normal">
-                  (Min, Mean & Max limits per parameter)
+                  (Min, Mean & Max limits per parameter with engineering units & effective windows)
                 </span>
               </h3>
               <p className="text-[11px] text-gray-400 mt-0.5">
-                Timestamped prescribed parameters. A new record is created as soon as a new calibration is executed.
+                Includes all prescriptions active or linked to parts in this period, effective dates, and part linkage counts.
               </p>
             </div>
-            <span className="text-[11px] font-mono font-semibold text-cyan-400 bg-cyan-950/40 px-2.5 py-1 rounded-md border border-cyan-500/30 shrink-0">
-              Responsible: Neuriot labs
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIncludeFullHistory((prev) => !prev)}
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-md border transition-all cursor-pointer ${
+                  includeFullHistory
+                    ? "bg-cyan-500/20 text-cyan-200 border-cyan-400/60"
+                    : "bg-[#0E131F] text-gray-300 border-[#252D3D] hover:border-cyan-500/40 hover:text-cyan-300"
+                }`}
+                title="Toggle between prescriptions used in the selected period vs complete die/machine prescription history"
+              >
+                {includeFullHistory ? "Showing Full History" : "Show Full History"}
+              </button>
+              <span className="text-[11px] font-mono font-semibold text-cyan-400 bg-cyan-950/40 px-2.5 py-1 rounded-md border border-cyan-500/30 shrink-0">
+                Responsible: Neuriot labs
+              </span>
+            </div>
           </div>
 
           <div className="overflow-x-auto max-h-[560px]">
@@ -1081,10 +1307,10 @@ export default function DefectsReportsView({
               <thead className="bg-[#0E131F] sticky top-0 z-20">
                 <tr className="border-b border-[#252D3D]">
                   <th
-                    colSpan={4}
+                    colSpan={8}
                     className="px-3 py-2 text-center text-[11px] font-extrabold uppercase tracking-wider text-cyan-400 bg-[#121A29] border-r border-[#252D3D]"
                   >
-                    Identification
+                    Identification & Lifecycle
                   </th>
                   <th
                     colSpan={PARAMETERS.length * 3}
@@ -1094,27 +1320,39 @@ export default function DefectsReportsView({
                   </th>
                 </tr>
 
-                {/* Header Tier 2: Parameter Names */}
+                {/* Header Tier 2: Parameter Names + UOM */}
                 <tr className="border-b border-[#252D3D] text-[10px] text-gray-300">
-                  <th className="px-3 py-1.5 font-bold bg-[#121A29]">Machine ID</th>
-                  <th className="px-3 py-1.5 font-bold bg-[#121A29]">Die ID</th>
-                  <th className="px-3 py-1.5 font-bold bg-[#121A29]">Prescription ID</th>
-                  <th className="px-3 py-1.5 font-bold bg-[#121A29] border-r border-[#252D3D]">
-                    Date Provided
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Machine ID</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Die ID</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Prescription ID</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Date Provided</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Effective From</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Effective To</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] whitespace-nowrap">Status</th>
+                  <th className="px-3 py-1.5 font-bold bg-[#121A29] border-r border-[#252D3D] whitespace-nowrap text-right">
+                    Parts Linked
                   </th>
-                  {PARAMETERS.map((p) => (
-                    <th
-                      key={p}
-                      colSpan={3}
-                      className="px-2 py-1.5 font-bold text-center border-r border-[#252D3D]/60 bg-[#16222F]"
-                    >
-                      {p}
-                    </th>
-                  ))}
+                  {PARAMETERS.map((p) => {
+                    const unit = parameterUnits[p];
+                    return (
+                      <th
+                        key={p}
+                        colSpan={3}
+                        className="px-2 py-1.5 font-bold text-center border-r border-[#252D3D]/60 bg-[#16222F] whitespace-nowrap"
+                      >
+                        {p}
+                        {unit ? <span className="ml-1 text-[9px] font-normal text-cyan-300/80">({unit})</span> : null}
+                      </th>
+                    );
+                  })}
                 </tr>
 
                 {/* Header Tier 3: Min / Mean / Max */}
                 <tr className="border-b border-[#252D3D] text-[9px] font-mono uppercase text-gray-400 bg-[#0E131F]">
+                  <th className="px-3 py-1" />
+                  <th className="px-3 py-1" />
+                  <th className="px-3 py-1" />
+                  <th className="px-3 py-1" />
                   <th className="px-3 py-1" />
                   <th className="px-3 py-1" />
                   <th className="px-3 py-1" />
@@ -1134,7 +1372,7 @@ export default function DefectsReportsView({
                 {filteredPrescribed.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={4 + PARAMETERS.length * 3}
+                      colSpan={8 + PARAMETERS.length * 3}
                       className="py-12 text-center text-gray-500 font-sans"
                     >
                       No prescribed parameter records found for this filter.
@@ -1155,8 +1393,28 @@ export default function DefectsReportsView({
                       <td className="px-3 py-2 text-gray-300 font-semibold whitespace-nowrap">
                         {row.prescription_id}
                       </td>
-                      <td className="px-3 py-2 text-gray-400 border-r border-[#252D3D] whitespace-nowrap">
+                      <td className="px-3 py-2 text-gray-400 whitespace-nowrap">
                         {row.date_provided}
+                      </td>
+                      <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
+                        {row.effective_from || row.date_provided}
+                      </td>
+                      <td className="px-3 py-2 text-gray-400 whitespace-nowrap">
+                        {row.effective_to || "Active"}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {row.is_active ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                            ACTIVE
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-gray-700/40 text-gray-300 border border-gray-600/40">
+                            SUPERSEDED
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold text-cyan-300 border-r border-[#252D3D] whitespace-nowrap">
+                        {(row.parts_linked_count ?? 0).toLocaleString()}
                       </td>
                       {PARAMETERS.map((p) => {
                         const vals = row.parameters[p] || { min: "-", mean: "-", max: "-" };
@@ -1202,49 +1460,84 @@ export default function DefectsReportsView({
               </p>
             </div>
 
-            {/* Filter Controls for Passed and Failed Parts */}
-            <div className="flex items-center gap-3 flex-wrap text-xs">
+            {/* Filter Controls for Recorded Inspection, Predicted Status, and Defect Category */}
+            <div className="flex items-center gap-2.5 flex-wrap text-xs">
               {/* Recorded Inspection Filter */}
-              <div className="flex items-center gap-1 bg-[#0E131F] border border-[#252D3D] rounded-lg p-1">
+              <div className="flex items-center gap-1 flex-wrap bg-[#0E131F] border border-[#252D3D] rounded-lg p-1">
                 <span className="text-[10px] text-gray-400 font-bold uppercase px-1">Recorded:</span>
-                {(["ALL", "OK", "DEFECT"] as const).map((st) => (
+                {(
+                  [
+                    { key: "ALL", label: "All", count: filterCounts?.total_parts, activeCls: "bg-cyan-500/20 text-cyan-300 border border-cyan-500/50" },
+                    { key: "OK", label: "Passed", count: filterCounts?.recorded_ok, activeCls: "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50" },
+                    { key: "DEFECT", label: "Failed", count: filterCounts?.recorded_defect, activeCls: "bg-rose-500/20 text-rose-300 border border-rose-500/50" },
+                    { key: "PENDING", label: "Pending <72h", count: filterCounts?.pending_inspection, activeCls: "bg-amber-500/20 text-amber-300 border border-amber-500/50" },
+                    { key: "OVERDUE", label: "Overdue ≥72h", count: filterCounts?.overdue_inspection, activeCls: "bg-orange-500/20 text-orange-300 border border-orange-500/50" },
+                    { key: "PRELIMINARY_DEFECT", label: "Prelim Defect", count: filterCounts?.recorded_defect_in_progress, activeCls: "bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/50" },
+                    {
+                      key: "UNKNOWN",
+                      label: "Other/Mismatch",
+                      count: filterCounts ? (filterCounts.recorded_unknown ?? 0) + (filterCounts.status_mismatch ?? 0) : undefined,
+                      activeCls: "bg-slate-600/30 text-slate-200 border border-slate-500/50",
+                    },
+                  ] as const
+                ).map((item) => (
                   <button
-                    key={st}
-                    onClick={() => setRecordedFilter(st)}
-                    className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${recordedFilter === st
-                        ? st === "OK"
-                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
-                          : st === "DEFECT"
-                            ? "bg-rose-500/20 text-rose-300 border border-rose-500/50"
-                            : "bg-cyan-500/20 text-cyan-300 border border-cyan-500/50"
-                        : "text-gray-400 hover:text-gray-200"
-                      }`}
+                    key={item.key}
+                    onClick={() => setRecordedFilter(item.key)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                      recordedFilter === item.key ? item.activeCls : "text-gray-400 hover:text-gray-200"
+                    }`}
                   >
-                    {st === "ALL" ? "All" : st === "OK" ? "Passed (OK)" : "Failed (NG)"}
+                    <span>{item.label}</span>
+                    {typeof item.count === "number" && (
+                      <span className="text-[10px] font-mono opacity-80">({item.count.toLocaleString()})</span>
+                    )}
                   </button>
                 ))}
               </div>
 
               {/* Predicted Model Filter */}
-              <div className="flex items-center gap-1 bg-[#0E131F] border border-[#252D3D] rounded-lg p-1">
+              <div className="flex items-center gap-1 flex-wrap bg-[#0E131F] border border-[#252D3D] rounded-lg p-1">
                 <span className="text-[10px] text-gray-400 font-bold uppercase px-1">Predicted:</span>
-                {(["ALL", "OK", "DEFECT"] as const).map((st) => (
+                {(
+                  [
+                    { key: "ALL", label: "All", count: filterCounts?.total_parts, activeCls: "bg-cyan-500/20 text-cyan-300 border border-cyan-500/50" },
+                    { key: "OK", label: "Pred OK", count: filterCounts?.predicted_ok, activeCls: "bg-purple-500/20 text-purple-300 border border-purple-500/50" },
+                    { key: "DEFECT", label: "Pred DEFECT", count: filterCounts?.predicted_defect, activeCls: "bg-rose-500/20 text-rose-300 border border-rose-500/50" },
+                    { key: "NOT_SCANNED", label: "Not Scanned", count: filterCounts?.not_scanned, activeCls: "bg-slate-600/30 text-slate-200 border border-slate-500/50" },
+                  ] as const
+                ).map((item) => (
                   <button
-                    key={st}
-                    onClick={() => setPredictedFilter(st)}
-                    className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${predictedFilter === st
-                        ? st === "OK"
-                          ? "bg-purple-500/20 text-purple-300 border border-purple-500/50"
-                          : st === "DEFECT"
-                            ? "bg-rose-500/20 text-rose-300 border border-rose-500/50"
-                            : "bg-cyan-500/20 text-cyan-300 border border-cyan-500/50"
-                        : "text-gray-400 hover:text-gray-200"
-                      }`}
+                    key={item.key}
+                    onClick={() => setPredictedFilter(item.key)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                      predictedFilter === item.key ? item.activeCls : "text-gray-400 hover:text-gray-200"
+                    }`}
                   >
-                    {st === "ALL" ? "All" : st === "OK" ? "Pred OK" : "Pred DEFECT"}
+                    <span>{item.label}</span>
+                    {typeof item.count === "number" && (
+                      <span className="text-[10px] font-mono opacity-80">({item.count.toLocaleString()})</span>
+                    )}
                   </button>
                 ))}
               </div>
+
+              {/* Defect Category Select */}
+              <select
+                value={defectCategory}
+                onChange={(e) => setDefectCategory(e.target.value)}
+                className="bg-[#0E131F] border border-[#252D3D] text-gray-200 text-[11px] font-bold rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                title="Filter by recorded defect category across complete period"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="blow_hole">Blow Hole</option>
+                <option value="non_filling">Non-filling</option>
+                <option value="porosity">Porosity</option>
+                <option value="shrinkage">Shrinkage</option>
+                <option value="chip_off">Chip-off</option>
+                <option value="crack">Crack</option>
+                <option value="other">Other</option>
+              </select>
 
               <span className="text-[11px] font-mono font-semibold text-purple-400 bg-purple-950/40 px-2.5 py-1 rounded-md border border-purple-500/30 shrink-0">
                 Responsible: Neuriot labs
@@ -1258,7 +1551,7 @@ export default function DefectsReportsView({
               <thead className="bg-[#0E131F] sticky top-0 z-20">
                 <tr className="border-b border-[#252D3D]">
                   <th
-                    colSpan={10}
+                    colSpan={11}
                     className="px-3 py-2 text-center text-[11px] font-extrabold uppercase tracking-wider text-cyan-400 bg-[#121A29] border-r border-[#252D3D]"
                   >
                     Identification
@@ -1270,7 +1563,7 @@ export default function DefectsReportsView({
                     Parameter Health
                   </th>
                   <th
-                    colSpan={7}
+                    colSpan={8}
                     className="px-3 py-2 text-center text-[11px] font-extrabold uppercase tracking-wider text-purple-400 bg-[#1E1730] border-r border-[#252D3D]"
                   >
                     Predicted (Defects)
@@ -1295,6 +1588,7 @@ export default function DefectsReportsView({
                   <th className="px-2.5 py-1.5 bg-[#121A29]">Part Serial</th>
                   <th className="px-2.5 py-1.5 bg-[#121A29]">Customer QR</th>
                   <th className="px-2.5 py-1.5 text-center bg-[#121A29]">Status</th>
+                  <th className="px-2.5 py-1.5 text-center bg-[#121A29] whitespace-nowrap">Inspection State</th>
                   <th className="px-2.5 py-1.5 bg-[#121A29] border-r border-[#252D3D]">
                     Prescription ID
                   </th>
@@ -1306,6 +1600,9 @@ export default function DefectsReportsView({
 
                   {/* Predicted */}
                   <th className="px-2 py-1.5 text-center bg-[#1E1730] text-emerald-400">OK</th>
+                  <th className="px-2 py-1.5 text-center bg-[#1E1730] whitespace-nowrap text-purple-300" title="Max calibrated probability vs implied raw uncalibrated confidence">
+                    Max Prob (Cal / Raw)
+                  </th>
                   <th className="px-2 py-1.5 text-center bg-[#1E1730]">Blow Hole</th>
                   <th className="px-2 py-1.5 text-center bg-[#1E1730]">Non-filling</th>
                   <th className="px-2 py-1.5 text-center bg-[#1E1730]">Porosity</th>
@@ -1329,7 +1626,7 @@ export default function DefectsReportsView({
               <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
                 {filteredDefectComparison.length === 0 ? (
                   <tr>
-                    <td colSpan={28} className="py-12 text-center text-gray-500 font-sans">
+                    <td colSpan={30} className="py-12 text-center text-gray-500 font-sans">
                       No defect comparison records found for this filter.
                     </td>
                   </tr>
@@ -1353,17 +1650,37 @@ export default function DefectsReportsView({
                       <td className="px-2.5 py-2 text-center whitespace-nowrap">
                         {row.status ? (
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${row.status.toLowerCase().includes("receiv") ||
-                                row.status.toLowerCase().includes("ok") ||
-                                row.status.toLowerCase().includes("complete")
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${row.status.toUpperCase() === "OK" || row.status.toUpperCase().includes("COMPLETE")
                                 ? "bg-emerald-950/60 text-emerald-400 border border-emerald-700/30"
-                                : row.status.toLowerCase().includes("fail") ||
-                                  row.status.toLowerCase().includes("miss")
+                                : row.status.toUpperCase() === "NG" || row.status.toUpperCase().includes("FAIL")
                                   ? "bg-red-950/60 text-red-400 border border-red-700/30"
                                   : "bg-cyan-950/60 text-cyan-400 border border-cyan-700/30"
                               }`}
                           >
                             {row.status}
+                          </span>
+                        ) : (
+                          <span className="text-gray-600 font-sans text-[11px]">—</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-center whitespace-nowrap">
+                        {row.inspection_state ? (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              row.inspection_state === "CONFIRMED_OK"
+                                ? "bg-emerald-950/60 text-emerald-300 border border-emerald-600/30"
+                                : row.inspection_state === "CONFIRMED_DEFECT"
+                                  ? "bg-rose-950/70 text-rose-300 border border-rose-500/40"
+                                  : row.inspection_state === "PRELIMINARY_DEFECT_IN_PROGRESS"
+                                    ? "bg-fuchsia-950/70 text-fuchsia-300 border border-fuchsia-500/40"
+                                    : row.inspection_state === "PENDING_INSPECTION"
+                                      ? "bg-amber-950/70 text-amber-300 border border-amber-500/40"
+                                      : row.inspection_state === "OVERDUE_INSPECTION"
+                                        ? "bg-orange-950/80 text-orange-300 border border-orange-500/50"
+                                        : "bg-slate-800 text-slate-300 border border-slate-600/40"
+                            }`}
+                          >
+                            {row.inspection_state}
                           </span>
                         ) : (
                           <span className="text-gray-600 font-sans text-[11px]">—</span>
@@ -1442,6 +1759,20 @@ export default function DefectsReportsView({
                                 </span>
                               )}
                             </td>
+                            <td className="px-2 py-2 text-center whitespace-nowrap text-gray-300 font-mono">
+                              {!isScanned || row.max_calibrated_prob_pct === undefined ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <span>
+                                  {row.max_calibrated_prob_pct.toFixed(1)}%
+                                  {row.max_implied_raw_prob_pct !== undefined && (
+                                    <span className="text-[10px] text-purple-300/80 ml-1">
+                                      ({row.max_implied_raw_prob_pct.toFixed(1)}%)
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </td>
                             <td className={`px-2 py-2 text-center ${!isScanned ? "text-slate-600" : row.predicted.blow_hole !== "0" ? "text-red-400 font-bold bg-red-950/20" : "text-gray-500"}`}>
                               {row.predicted.blow_hole}
                             </td>
@@ -1469,7 +1800,9 @@ export default function DefectsReportsView({
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.recorded.ok === "OK"
                               ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
-                              : "bg-red-950/80 text-red-400 border border-red-500/30"
+                              : row.recorded.ok === "DEFECT"
+                                ? "bg-red-950/80 text-red-400 border border-red-500/30"
+                                : "bg-amber-950/70 text-amber-300 border border-amber-500/30"
                             }`}
                         >
                           {row.recorded.ok}
@@ -1501,6 +1834,48 @@ export default function DefectsReportsView({
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination & Cross-Period Lookup Guidance */}
+          <div className="px-4 py-2.5 border-t border-[#252D3D] bg-[#0E131F] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="text-gray-400 font-mono text-[11px]">
+              Showing{" "}
+              <span className="text-gray-200 font-bold">
+                {filteredDefectComparison.length === 0 ? 0 : (page - 1) * pageSize + 1}–
+                {(page - 1) * pageSize + filteredDefectComparison.length}
+              </span>{" "}
+              of{" "}
+              <span className="text-purple-300 font-bold">
+                {(reportData?.summary?.filtered_total ?? filteredDefectComparison.length).toLocaleString()}
+              </span>{" "}
+              matching parts in selected period
+              <span className="hidden md:inline text-gray-500 ml-2">
+                • Search scans the full selected period; use <span className="text-cyan-400 font-semibold">Lookup DB</span> above for any historical part outside this period.
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="px-2.5 py-1 rounded bg-[#151C2C] border border-[#252D3D] text-gray-300 hover:text-white hover:border-cyan-500/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-bold text-[11px]"
+              >
+                Prev
+              </button>
+              <span className="font-mono text-[11px] text-gray-300">
+                Page <span className="text-white font-bold">{page}</span> of{" "}
+                <span className="text-white font-bold">{reportData?.summary?.total_pages ?? 1}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(reportData?.summary?.total_pages ?? 1, p + 1))}
+                disabled={page >= (reportData?.summary?.total_pages ?? 1)}
+                className="px-2.5 py-1 rounded bg-[#151C2C] border border-[#252D3D] text-gray-300 hover:text-white hover:border-cyan-500/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-bold text-[11px]"
+              >
+                Next
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1557,6 +1932,18 @@ export default function DefectsReportsView({
               <div className="text-xs font-bold text-cyan-400 mt-0.5">Neuriot labs</div>
             </div>
           </div>
+
+          {liveAccuracy.accuracy_interpretation_note && (
+            <div className="bg-amber-950/40 border border-amber-500/40 text-amber-200 rounded-xl px-4 py-3 text-xs leading-relaxed flex items-start gap-2.5">
+              <svg className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <div>
+                <span className="font-bold uppercase tracking-wider text-amber-300 mr-1.5">Accuracy Interpretation Note:</span>
+                <span>{liveAccuracy.accuracy_interpretation_note}</span>
+              </div>
+            </div>
+          )}
 
           {/* Accuracy Matrix Cards: OK vs Prediction, NG vs Prediction, Overall Prediction */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1667,6 +2054,71 @@ export default function DefectsReportsView({
             </div>
           </div>
 
+          {/* 2x2 Confusion Matrix + Balanced Accuracy & In-Scope vs Other Split */}
+          <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+            <div className="lg:col-span-5 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+                <span>Part-Level Evaluation & Calibration Scope</span>
+                {liveAccuracy.calibration_k_used !== undefined && liveAccuracy.calibration_k_used !== null && (
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/30">
+                    k={liveAccuracy.calibration_k_used} • Threshold &gt;{liveAccuracy.threshold_pct ?? 60}% • OOR≥{liveAccuracy.oor_gate ?? 4}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs">
+                <div className="bg-[#0E131F] border border-[#252D3D] rounded-lg p-2.5">
+                  <div className="text-[10px] text-gray-400">Balanced Accuracy</div>
+                  <div className="text-lg font-extrabold text-cyan-300 mt-0.5">
+                    {liveAccuracy.balanced_accuracy_pct ?? liveAccuracy.overall_accuracy_pct}%
+                  </div>
+                </div>
+                <div className="bg-[#0E131F] border border-[#252D3D] rounded-lg p-2.5">
+                  <div className="text-[10px] text-gray-400">In-Scope NG (6 Cats)</div>
+                  <div className="text-lg font-extrabold text-rose-300 mt-0.5">
+                    {liveAccuracy.actual_ng_in_scope_count ?? liveAccuracy.actual_ng_count ?? 0}
+                    <span className="text-[10px] text-gray-400 ml-1">({liveAccuracy.ng_in_scope_recall_pct ?? 0}% recall)</span>
+                  </div>
+                </div>
+                <div className="bg-[#0E131F] border border-[#252D3D] rounded-lg p-2.5 col-span-2 sm:col-span-1">
+                  <div className="text-[10px] text-gray-400">Other-Only Defects</div>
+                  <div className="text-lg font-extrabold text-amber-300 mt-0.5">
+                    {liveAccuracy.actual_ng_other_only_count ?? 0}
+                  </div>
+                </div>
+              </div>
+              {(liveAccuracy.max_calibrated_prob_pct !== undefined || liveAccuracy.max_implied_raw_prob_pct !== undefined) && (
+                <div className="text-[11px] font-mono text-gray-400">
+                  Peak Exported Prob: <span className="text-purple-300 font-bold">{liveAccuracy.max_calibrated_prob_pct ?? 0}% calibrated</span>
+                  {" "}→{" "}
+                  <span className="text-cyan-300 font-bold">{liveAccuracy.max_implied_raw_prob_pct ?? 0}% implied raw</span>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
+              <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-lg p-2.5">
+                <div className="text-[10px] text-emerald-400 uppercase font-bold">True OK (TN)</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">{(liveAccuracy.true_ok_count ?? 0).toLocaleString()}</div>
+                <div className="text-[10px] text-gray-400">Pred OK / Rec OK</div>
+              </div>
+              <div className="bg-amber-950/30 border border-amber-500/30 rounded-lg p-2.5">
+                <div className="text-[10px] text-amber-400 uppercase font-bold">False Alarm (FP)</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">{(liveAccuracy.false_ng_count ?? 0).toLocaleString()}</div>
+                <div className="text-[10px] text-gray-400">Pred NG / Rec OK</div>
+              </div>
+              <div className="bg-rose-950/30 border border-rose-500/30 rounded-lg p-2.5">
+                <div className="text-[10px] text-rose-400 uppercase font-bold">Missed NG (FN)</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">{(liveAccuracy.false_ok_count ?? 0).toLocaleString()}</div>
+                <div className="text-[10px] text-gray-400">Pred OK / Rec NG</div>
+              </div>
+              <div className="bg-cyan-950/30 border border-cyan-500/30 rounded-lg p-2.5">
+                <div className="text-[10px] text-cyan-400 uppercase font-bold">True NG (TP)</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">{(liveAccuracy.true_ng_count ?? 0).toLocaleString()}</div>
+                <div className="text-[10px] text-gray-400">Pred NG / Rec NG</div>
+              </div>
+            </div>
+          </div>
+
           {/* Section 1: Defect Category Breakdown Table */}
           <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl overflow-hidden shadow-lg">
             <div className="px-4 py-3 bg-[#111723] border-b border-[#252D3D] flex items-center justify-between">
@@ -1677,7 +2129,7 @@ export default function DefectsReportsView({
                 </h4>
               </div>
               <span className="text-[11px] font-mono text-gray-400">
-                Evaluation: Gain / (Gain + Loss)
+                Precision: Gain / (Gain + Loss) • Recall: Caught / Actual
               </span>
             </div>
 
@@ -1687,10 +2139,12 @@ export default function DefectsReportsView({
                   <tr className="bg-[#0E131F] text-[10px] text-gray-400 uppercase font-semibold border-b border-[#252D3D]">
                     <th className="px-4 py-2.5">Defect Category</th>
                     <th className="px-3 py-2.5 text-center">Predicted (Sample)</th>
+                    <th className="px-3 py-2.5 text-center text-rose-300">Actual</th>
                     <th className="px-3 py-2.5 text-center text-emerald-400">Confirmed (Gains)</th>
                     <th className="px-3 py-2.5 text-center text-amber-400">False Alarms (Losses)</th>
+                    <th className="px-3 py-2.5 text-center text-cyan-300">Recall %</th>
                     <th className="px-4 py-2.5 text-center min-w-[140px]">Gain vs Loss Ratio</th>
-                    <th className="px-4 py-2.5 text-right">Accuracy Rate</th>
+                    <th className="px-4 py-2.5 text-right">Precision Rate</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#252D3D]/50 font-mono text-xs">
@@ -1711,11 +2165,17 @@ export default function DefectsReportsView({
                         <td className="px-3 py-2.5 text-center text-white font-bold">
                           {item.predicted_count}
                         </td>
+                        <td className="px-3 py-2.5 text-center text-rose-300 font-bold">
+                          {item.actual_count ?? 0}
+                        </td>
                         <td className="px-3 py-2.5 text-center text-emerald-400 font-bold">
                           {item.gains}
                         </td>
                         <td className="px-3 py-2.5 text-center text-amber-400 font-bold">
                           {item.losses}
+                        </td>
+                        <td className="px-3 py-2.5 text-center text-cyan-300 font-bold">
+                          {item.actual_count ? `${item.recall_pct ?? 0}%` : "—"}
                         </td>
                         <td className="px-4 py-2.5 text-center">
                           {item.predicted_count === 0 ? (
@@ -1763,11 +2223,17 @@ export default function DefectsReportsView({
                     <td className="px-3 py-2.5 text-center text-white font-mono">
                       {liveAccuracy.sample_size}
                     </td>
+                    <td className="px-3 py-2.5 text-center text-rose-300 font-mono">
+                      {liveAccuracy.actual_ng_in_scope_count ?? liveAccuracy.actual_ng_count ?? 0}
+                    </td>
                     <td className="px-3 py-2.5 text-center text-emerald-400 font-mono">
                       {liveAccuracy.total_gains}
                     </td>
                     <td className="px-3 py-2.5 text-center text-amber-400 font-mono">
                       {liveAccuracy.total_losses}
+                    </td>
+                    <td className="px-3 py-2.5 text-center text-cyan-300 font-mono">
+                      {liveAccuracy.ng_in_scope_recall_pct ?? 0}%
                     </td>
                     <td className="px-4 py-2.5 text-center">
                       <div className="w-full bg-[#151C2C] h-2.5 rounded-full overflow-hidden flex border border-[#252D3D]">
@@ -1800,18 +2266,18 @@ export default function DefectsReportsView({
             </div>
           </div>
 
-          {/* Section 2: Part-Level Gain & Loss Audit Log */}
+          {/* Section 2: Part-Level Gain, Loss & Missed Defect Audit Log */}
           <div className="bg-[#151C2C] border border-[#252D3D] rounded-xl overflow-hidden shadow-lg">
             <div className="px-4 py-3 bg-[#111723] border-b border-[#252D3D] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <div className="w-2 h-2 rounded-full bg-purple-400" />
                 <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                  Predicted Parts Audit Log (Evaluated vs Shop Floor)
+                  Predicted &amp; Missed Parts Audit Log (Evaluated vs Shop Floor)
                 </h4>
               </div>
 
               {/* Outcome Quick Filter Pills */}
-              <div className="flex items-center gap-1.5 self-start sm:self-auto">
+              <div className="flex items-center gap-1.5 flex-wrap self-start sm:self-auto">
                 <button
                   onClick={() => setOutcomeFilter("ALL")}
                   className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-all cursor-pointer ${outcomeFilter === "ALL"
@@ -1819,7 +2285,7 @@ export default function DefectsReportsView({
                       : "text-gray-400 hover:text-gray-200 bg-[#0E131F]"
                     }`}
                 >
-                  All ({liveAccuracy.audit_rows.length})
+                  All ({liveAccuracy.audit_rows.length + (liveAccuracy.missed_defects?.length ?? 0)})
                 </button>
                 <button
                   onClick={() => setOutcomeFilter("GAIN")}
@@ -1838,6 +2304,15 @@ export default function DefectsReportsView({
                     }`}
                 >
                   Losses ({liveAccuracy.total_losses})
+                </button>
+                <button
+                  onClick={() => setOutcomeFilter("MISSED")}
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-all cursor-pointer ${outcomeFilter === "MISSED"
+                      ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                      : "text-gray-400 hover:text-rose-400 bg-[#0E131F]"
+                    }`}
+                >
+                  Missed (FN) ({liveAccuracy.missed_defects?.length ?? liveAccuracy.false_ok_count ?? 0})
                 </button>
               </div>
             </div>
@@ -1905,12 +2380,16 @@ export default function DefectsReportsView({
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.recorded_label === "1"
-                                ? "bg-red-950/80 text-red-400 border border-red-500/30"
-                                : "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.recorded_label === "0"
+                                ? "bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
+                                : "bg-red-950/80 text-red-400 border border-red-500/30"
                               }`}
                           >
-                            {row.recorded_label === "1" ? "DEFECT (1)" : "OK (0)"}
+                            {row.recorded_label === "1"
+                              ? "DEFECT (1)"
+                              : row.recorded_label === "0"
+                                ? "OK (0)"
+                                : row.recorded_label}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
@@ -1920,6 +2399,13 @@ export default function DefectsReportsView({
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
                               </svg>
                               GAIN (CONFIRMED)
+                            </span>
+                          ) : row.outcome === "MISSED" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                              <svg className="w-3 h-3 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                              MISSED (FN)
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -2003,128 +2489,192 @@ export default function DefectsReportsView({
           </div>
 
           {/* VIEW A: RECIPE COMPLIANCE (SUGGESTED VS SET) */}
-          {hourlySubTab === "recipe" && (
-            <div className="overflow-x-auto max-h-[560px]">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#0E131F] sticky top-0 z-20">
-                  <tr className="border-b border-[#252D3D] text-[10px] text-gray-300 uppercase font-mono">
-                    <th className="px-3 py-2 font-bold bg-[#121A29]">Date</th>
-                    <th className="px-3 py-2 font-bold bg-[#121A29]">Hour Window (IST)</th>
-                    <th className="px-3 py-2 font-bold bg-[#121A29]">Machine</th>
-                    <th className="px-3 py-2 font-bold bg-[#121A29] border-r border-[#252D3D]">Die</th>
-                    <th className="px-3 py-2 font-bold text-center bg-[#152132]">Total Shots</th>
-                    <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-400">Deviated Shots</th>
-                    <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-300">Deviation Rate %</th>
-                    <th className="px-3 py-2 font-bold text-center bg-[#121A29] border-l border-[#252D3D]">Compliance Status</th>
-                    <th className="px-3 py-2 font-bold bg-[#0D1E2D] text-cyan-300 border-l border-[#252D3D]">
-                      Lower Limit Mismatches (Δ Lower)
-                    </th>
-                    <th className="px-3 py-2 font-bold bg-[#261C14] text-amber-300 border-l border-[#252D3D]">
-                      Upper Limit Mismatches (Δ Upper)
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
-                  {filteredRecipeHourly.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-12 text-center text-gray-500 font-sans">
-                        No recipe deviation records found for this selection.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRecipeHourly.map((row, idx) => {
-                      const hasDev = row.status === "MISMATCH DETECTED";
-                      return (
-                        <tr
-                          key={idx}
-                          className="hover:bg-purple-950/15 transition-colors odd:bg-[#151C2C] even:bg-[#121826]"
-                        >
-                          <td className="px-3 py-2 font-semibold text-gray-200 whitespace-nowrap">
-                            {row.date}
-                          </td>
-                          <td className="px-3 py-2 font-bold text-purple-300 whitespace-nowrap">
-                            {row.hour_window}
-                          </td>
-                          <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
-                            {row.machine_id}
-                          </td>
-                          <td className="px-3 py-2 font-bold text-cyan-400 border-r border-[#252D3D] whitespace-nowrap">
-                            {row.die_id}
-                          </td>
-                          <td className="px-3 py-2 text-center font-bold text-gray-200">
-                            {row.total_shots}
-                          </td>
-                          <td className="px-3 py-2 text-center font-bold text-purple-400 bg-purple-950/10">
-                            {row.mismatched_shots}
-                          </td>
-                          <td className="px-3 py-2 text-center font-bold bg-purple-950/10">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] ${
-                                hasDev
-                                  ? "bg-rose-950/80 text-rose-300 border border-rose-500/40"
-                                  : "bg-emerald-950/60 text-emerald-300 border border-emerald-500/30"
-                              }`}
-                            >
-                              {row.mismatch_rate_pct}%
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-center border-l border-[#252D3D] whitespace-nowrap">
-                            {hasDev ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950/70 text-rose-300 border border-rose-500/40">
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                                MISMATCH DETECTED
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                                COMPLIANT (MATCH)
-                              </span>
-                            )}
-                          </td>
+          {hourlySubTab === "recipe" && (() => {
+            const totalShotsAll = filteredRecipeHourly.reduce((acc, r) => acc + (r.total_shots || 0), 0);
+            const coveredShotsAll = filteredRecipeHourly.reduce(
+              (acc, r) => acc + (r.setpoint_covered_shots ?? r.total_shots ?? 0),
+              0
+            );
+            const missingShotsAll = filteredRecipeHourly.reduce(
+              (acc, r) => acc + (r.missing_setpoint_shots ?? 0),
+              0
+            );
+            return (
+              <div>
+                <div className="px-4 py-2 bg-[#0E131F] border-b border-[#252D3D] flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span className="text-gray-400">
+                      Total Shots: <strong className="text-white">{totalShotsAll.toLocaleString()}</strong>
+                    </span>
+                    <span className="text-emerald-300">
+                      Setpoint-Covered: <strong>{coveredShotsAll.toLocaleString()}</strong>
+                    </span>
+                    <span className="text-amber-300">
+                      Missing-Setpoint: <strong>{missingShotsAll.toLocaleString()}</strong>
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-gray-500 font-sans">
+                    0.00 / NULL PLC setpoints are isolated as Unavailable Setpoints and do not falsely flag deviations.
+                  </span>
+                </div>
 
-                          {/* Column 9: Lower Limit Mismatches */}
-                          <td className="px-3 py-2 border-l border-[#252D3D] align-top min-w-[200px]">
-                            {row.lower_mismatches && row.lower_mismatches.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5 py-0.5">
-                                {row.lower_mismatches.map((lStr, lIdx) => (
-                                  <span
-                                    key={lIdx}
-                                    className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#0D2133] text-cyan-200 border border-cyan-500/40 whitespace-nowrap"
-                                  >
-                                    {lStr}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-gray-500 font-mono text-[11px]">—</span>
-                            )}
-                          </td>
-
-                          {/* Column 10: Upper Limit Mismatches */}
-                          <td className="px-3 py-2 border-l border-[#252D3D] align-top min-w-[200px]">
-                            {row.upper_mismatches && row.upper_mismatches.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5 py-0.5">
-                                {row.upper_mismatches.map((uStr, uIdx) => (
-                                  <span
-                                    key={uIdx}
-                                    className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#2B1B10] text-amber-200 border border-amber-500/40 whitespace-nowrap"
-                                  >
-                                    {uStr}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-gray-500 font-mono text-[11px]">—</span>
-                            )}
+                <div className="overflow-x-auto max-h-[560px]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#0E131F] sticky top-0 z-20">
+                      <tr className="border-b border-[#252D3D] text-[10px] text-gray-300 uppercase font-mono">
+                        <th className="px-3 py-2 font-bold bg-[#121A29]">Date</th>
+                        <th className="px-3 py-2 font-bold bg-[#121A29]">Hour Window (IST)</th>
+                        <th className="px-3 py-2 font-bold bg-[#121A29]">Machine</th>
+                        <th className="px-3 py-2 font-bold bg-[#121A29] border-r border-[#252D3D]">Die</th>
+                        <th className="px-3 py-2 font-bold text-center bg-[#152132]">Total Shots</th>
+                        <th className="px-3 py-2 font-bold text-center bg-[#152132] whitespace-nowrap">Setpoint Coverage</th>
+                        <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-400">Deviated Shots</th>
+                        <th className="px-3 py-2 font-bold text-center bg-[#241A2E] text-purple-300">Deviation Rate %</th>
+                        <th className="px-3 py-2 font-bold text-center bg-[#121A29] border-l border-[#252D3D]">Compliance Status</th>
+                        <th className="px-3 py-2 font-bold bg-[#0D1E2D] text-cyan-300 border-l border-[#252D3D]">
+                          Lower Limit Mismatches (Δ Lower)
+                        </th>
+                        <th className="px-3 py-2 font-bold bg-[#261C14] text-amber-300 border-l border-[#252D3D]">
+                          Upper Limit Mismatches (Δ Upper)
+                        </th>
+                        <th className="px-3 py-2 font-bold bg-[#1A1D27] text-slate-300 border-l border-[#252D3D] whitespace-nowrap">
+                          Unavailable PLC Setpoints (0/NULL)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#252D3D]/60 font-mono text-[11px]">
+                      {filteredRecipeHourly.length === 0 ? (
+                        <tr>
+                          <td colSpan={12} className="py-12 text-center text-gray-500 font-sans">
+                            No recipe deviation records found for this selection.
                           </td>
                         </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
+                      ) : (
+                        filteredRecipeHourly.map((row, idx) => {
+                          const hasDev = row.status === "MISMATCH DETECTED";
+                          const noSetpoints = row.status === "NO SETPOINTS";
+                          const covered = row.setpoint_covered_shots ?? row.total_shots;
+                          return (
+                            <tr
+                              key={idx}
+                              className="hover:bg-purple-950/15 transition-colors odd:bg-[#151C2C] even:bg-[#121826]"
+                            >
+                              <td className="px-3 py-2 font-semibold text-gray-200 whitespace-nowrap">
+                                {row.date}
+                              </td>
+                              <td className="px-3 py-2 font-bold text-purple-300 whitespace-nowrap">
+                                {row.hour_window}
+                              </td>
+                              <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
+                                {row.machine_id}
+                              </td>
+                              <td className="px-3 py-2 font-bold text-cyan-400 border-r border-[#252D3D] whitespace-nowrap">
+                                {row.die_id}
+                              </td>
+                              <td className="px-3 py-2 text-center font-bold text-gray-200">
+                                {row.total_shots}
+                              </td>
+                              <td className="px-3 py-2 text-center text-cyan-300 whitespace-nowrap">
+                                {covered}/{row.total_shots}
+                              </td>
+                              <td className="px-3 py-2 text-center font-bold text-purple-400 bg-purple-950/10">
+                                {row.mismatched_shots}
+                              </td>
+                              <td className="px-3 py-2 text-center font-bold bg-purple-950/10">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] ${
+                                    hasDev
+                                      ? "bg-rose-950/80 text-rose-300 border border-rose-500/40"
+                                      : noSetpoints
+                                        ? "bg-slate-800 text-slate-300 border border-slate-600/40"
+                                        : "bg-emerald-950/60 text-emerald-300 border border-emerald-500/30"
+                                  }`}
+                                >
+                                  {row.mismatch_rate_pct}%
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-center border-l border-[#252D3D] whitespace-nowrap">
+                                {hasDev ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950/70 text-rose-300 border border-rose-500/40">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                                    MISMATCH DETECTED
+                                  </span>
+                                ) : noSetpoints ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800/80 text-slate-300 border border-slate-600/40">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                                    NO SETPOINTS
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                    COMPLIANT (MATCH)
+                                  </span>
+                                )}
+                              </td>
+
+                              {/* Lower Limit Mismatches */}
+                              <td className="px-3 py-2 border-l border-[#252D3D] align-top min-w-[200px]">
+                                {row.lower_mismatches && row.lower_mismatches.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5 py-0.5">
+                                    {row.lower_mismatches.map((lStr, lIdx) => (
+                                      <span
+                                        key={lIdx}
+                                        className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#0D2133] text-cyan-200 border border-cyan-500/40 whitespace-nowrap"
+                                      >
+                                        {lStr}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-500 font-mono text-[11px]">—</span>
+                                )}
+                              </td>
+
+                              {/* Upper Limit Mismatches */}
+                              <td className="px-3 py-2 border-l border-[#252D3D] align-top min-w-[200px]">
+                                {row.upper_mismatches && row.upper_mismatches.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5 py-0.5">
+                                    {row.upper_mismatches.map((uStr, uIdx) => (
+                                      <span
+                                        key={uIdx}
+                                        className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#2B1B10] text-amber-200 border border-amber-500/40 whitespace-nowrap"
+                                      >
+                                        {uStr}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-500 font-mono text-[11px]">—</span>
+                                )}
+                              </td>
+
+                              {/* Unavailable PLC Setpoints */}
+                              <td className="px-3 py-2 border-l border-[#252D3D] align-top min-w-[200px]">
+                                {row.unavailable_parameters && row.unavailable_parameters.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5 py-0.5">
+                                    {row.unavailable_parameters.map((unStr, unIdx) => (
+                                      <span
+                                        key={unIdx}
+                                        className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-800/80 text-slate-300 border border-slate-600/40 whitespace-nowrap"
+                                      >
+                                        {unStr}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-500 font-mono text-[11px]">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* VIEW B: PROCESS STABILITY (ACTUAL VS RANGE) */}
           {hourlySubTab === "process" && (
@@ -2323,6 +2873,17 @@ export default function DefectsReportsView({
                             {dossierPart.prediction?.params_out_of_range ?? 0} / {dossierPart.prediction?.params_compared ?? 23}
                           </span>
                         </div>
+                        {dossierPart.prediction?.max_calibrated_prob_pct !== undefined && (
+                          <div className="flex justify-between">
+                            <span className="text-gray-400">Peak Defect Prob (Cal / Raw):</span>
+                            <span className="font-mono font-bold text-purple-300">
+                              {dossierPart.prediction.max_calibrated_prob_pct.toFixed(1)}%
+                              {dossierPart.prediction.max_implied_raw_prob_pct !== undefined
+                                ? ` / ${dossierPart.prediction.max_implied_raw_prob_pct.toFixed(1)}%`
+                                : ""}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       {/* Defect flags breakdown */}
@@ -2367,7 +2928,16 @@ export default function DefectsReportsView({
                         </span>
                       </div>
 
-                      <div className="text-xs text-gray-300 bg-[#0E131F] p-3 rounded-lg border border-[#252D3D] space-y-1">
+                      <div className="text-xs text-gray-300 bg-[#0E131F] p-3 rounded-lg border border-[#252D3D] space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-gray-400">Traceability Status / Inspection State:</span>
+                          <span className="font-mono font-bold text-cyan-300">
+                            {dossierPart.part_info?.status || "—"}
+                            {dossierPart.plant_inspection?.inspection_state || dossierPart.part_info?.inspection_state
+                              ? ` • ${dossierPart.plant_inspection?.inspection_state || dossierPart.part_info?.inspection_state}`
+                              : ""}
+                          </span>
+                        </div>
                         <div className="text-gray-400">Confirmed Defects (Plant Verification):</div>
                         {dossierPart.plant_inspection?.defects && dossierPart.plant_inspection.defects.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -2406,6 +2976,7 @@ export default function DefectsReportsView({
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 bg-[#0E131F] p-3 rounded-xl border border-[#252D3D]">
                       {PARAMETERS.map((paramName) => {
                         const val = dossierPart.parameters?.[paramName];
+                        const unit = dossierPart.parameter_units?.[paramName] ?? parameterUnits[paramName];
                         return (
                           <div
                             key={paramName}
@@ -2415,7 +2986,14 @@ export default function DefectsReportsView({
                               {paramName}
                             </span>
                             <span className="text-xs font-mono font-bold text-cyan-300 mt-1">
-                              {val !== undefined && val !== null ? val : "—"}
+                              {val !== undefined && val !== null ? (
+                                <>
+                                  {val}
+                                  {unit ? <span className="text-[10px] font-normal text-gray-400 ml-1">{unit}</span> : null}
+                                </>
+                              ) : (
+                                "—"
+                              )}
                             </span>
                           </div>
                         );
